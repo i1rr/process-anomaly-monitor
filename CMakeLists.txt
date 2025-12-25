@@ -1,14 +1,18 @@
 cmake_minimum_required(VERSION 3.24)
-project(process-anomaly-monitor LANGUAGES CXX)
+project(process_anomaly_monitor LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
-set(CMAKE_SXX_STANDARD_REQUIRED ON)
-set(CMAKE_SXX_EXTENSIONS OFF)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
 
-add_executable(service
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+add_executable(process-anomaly-monitor
     src/main.cpp
 )
 
-target_compile_options(service PRIVATE
+target_include_directories(process-anomaly-monitor PRIVATE include)
+
+target_compile_options(process-anomaly-monitor PRIVATE
     -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion
 )
