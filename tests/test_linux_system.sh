@@ -47,7 +47,13 @@ def call(*cmd, user=None, accepted=(0,), timeout=100):
                             env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C.UTF-8"},
                             **opts)
     if result.returncode not in accepted:
-        # Never include service log lines, raw snapshots or command output in CI.
+        # Installer diagnostics only. Keep process metadata and service logs private.
+        if cmd[0] == "sh":
+            print(result.stderr.decode(errors="replace")[-1300:], flush=True)
+            subprocess.run(["systemctl", "show", "-p", "Result,ExecMainCode,ExecMainStatus",
+                            unit, listener], check=False)
+        if cmd[0] == "systemd-analyze":
+            print(result.stderr.decode(errors="replace")[-800:], flush=True)
         raise AssertionError(f"Failed {Path(cmd[0]).name} {cmd[1]} with code {result.returncode}")
     return result.stdout.decode()
 
