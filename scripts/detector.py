@@ -113,11 +113,12 @@ def parent_image(p, processes, platform, images=None):
     return images[parent["pid"]] if images is not None else image(parent, platform)
 
 
-def relationship(p, parent):
-    return [parent, p.get("account"), p.get("euid"), p.get("file_id"), p.get("privilege")]
+def relationship(p, parent, ancestor):
+    return [parent, p.get("account"), p.get("euid"), p.get("file_id"), p.get("privilege"),
+            ancestor.get("file_id"), ancestor.get("account"), ancestor.get("euid"), ancestor.get("privilege")]
 
 
-def reasons_for(p, key, parent, profile, sustained, platform):
+def reasons_for(p, key, parent, profile, sustained, platform, ancestor=None):
     reasons = []
     if profile is None:
         reasons.append("new_image" if p["path"] else "new_name")
@@ -137,13 +138,13 @@ def reasons_for(p, key, parent, profile, sustained, platform):
             reasons.append("file_replaced")
         # Old profiles cannot reconstruct these combinations. Never infer an
         # approved tuple by combining attributes of different observations.
-        if (not reasons and parent and profile.get("contexts") and p.get("file_id")
+        if (not reasons and parent and ancestor and profile.get("contexts") and p.get("file_id")
                 and p.get("privilege") and (p.get("account") or p.get("euid") is not None)
-                and relationship(p, parent) not in profile["contexts"]):
+                and relationship(p, parent, ancestor) not in profile["contexts"]):
             reasons.append("new_context")
 
     name = key.rsplit("/", 1)[-1] if p["path"] else p["name"].casefold()
-    if name in SHELLS and parent and (profile is None or "new_parent" in reasons):
+    if name in SHELLS and parent and (profile is None or {"new_parent", "new_context"}.intersection(reasons)):
         reasons.append("unexpected_shell")
     if platform == "linux" and p["path"].endswith(" (deleted)"):
         reasons.append("deleted_image")
@@ -201,9 +202,9 @@ def validate_baseline(base, source):
             raise ValueError("invalid baseline profile")
         contexts = profile.get("contexts", [])
         if (not isinstance(contexts, list) or len(contexts) > MAX_RELATIONS
-                or any(not isinstance(c, list) or len(c) != 5 or not text(c[0], 3 * 32768)
-                       or (c[2] is not None and not counter(c[2]))
-                       or any(c[i] is not None and not text(c[i], 256) for i in (1, 3, 4))
+                or any(not isinstance(c, list) or len(c) != 9 or not text(c[0], 3 * 32768)
+                       or any(c[i] is not None and not counter(c[i]) for i in (2, 7))
+                       or any(c[i] is not None and not text(c[i], 256) for i in (1, 3, 4, 5, 6, 8))
                        for c in contexts)):
             raise ValueError("invalid baseline context")
         for name, limit in (("parents", 3 * 32768), ("accounts", 256), ("file_ids", 256),
@@ -259,12 +260,12 @@ class Training:
             profiles[key] = {"parents": [], "uids": [], "peak_cpu": 0}
         return profiles[key]
 
-    def observe(self, profiles, key, p, parent, network):
+    def observe(self, profiles, key, p, parent, network, ancestor=None):
         profile = self.ensure(profiles, key)
         self.relation(profile, "parents", parent)
         self.relation(profile, "uids", p["euid"])
-        if parent and p.get("file_id") and p.get("privilege") and (p.get("account") or p["euid"] is not None):
-            self.relation(profile, "contexts", relationship(p, parent))
+        if parent and ancestor and p.get("file_id") and p.get("privilege") and (p.get("account") or p["euid"] is not None):
+            self.relation(profile, "contexts", relationship(p, parent, ancestor))
         if p.get("account"):
             self.relation(profile, "accounts", p["account"])
         if p["path"] and p.get("file_id"):
@@ -629,7 +630,7 @@ class Detector:
             network = endpoint_sets(p)
             if self.learning:
                 profile = self.training.observe(profiles, key, p, parent,
-                                                {} if frame.get("net_limited") else network)
+                                                {} if frame.get("net_limited") else network, processes.get(p["ppid"]))
             else:
                 profile = profiles.get(key)
             reasons, evidence = [], {}
@@ -670,7 +671,7 @@ class Detector:
                         evidence["hours_utc"] = {"observed": hour, "usual": profile["hours_utc"][:8]}
             if self.learning:
                 continue
-            basic = reasons_for(p, key, parent, profile, sustained, platform)
+            basic = reasons_for(p, key, parent, profile, sustained, platform, processes.get(p["ppid"]))
             if "sustained_cpu" in basic:
                 reasons = [r for r in reasons if r not in ("cpu_shift", "cpu_drift")]
                 evidence["cpu_percent"] = {"minimum_last_3": round(sustained, 1),

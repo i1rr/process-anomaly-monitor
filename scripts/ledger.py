@@ -1,4 +1,4 @@
-"""Private local incident journal. Only the owner thread writes the database."""
+"""Private journal. The collector owns observations. Review transactions append decisions."""
 from contextlib import contextmanager
 import hashlib
 import json
@@ -106,6 +106,10 @@ def identity(event):
             "severity", "remote_id")
     if "listener" in event:
         keys += ("listener",)
+    if event.get("scope"):
+        keys += ("scope", "run", "cpu_band", "eligible", "episode", "parent_start")
+    elif event.get("source") == "process_event":
+        keys += ("record_id", "event_ms")
     return hashlib.sha256(encode([event.get(k) for k in keys]).encode()).hexdigest()
 
 
@@ -147,14 +151,14 @@ def compact(events):
     return groups
 
 
-def connect(root, readonly=False):
+def connect(root, readonly=False, *, review=False):
     private_dir(root)
     path = root / DB_NAME
     for suffix in ("", "-journal", "-wal", "-shm"):
         p = Path(str(path) + suffix)
         if p.exists() or p.is_symlink():
             private_file(p)
-    if not readonly and not path.exists():
+    if not readonly and not review and not path.exists():
         os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
     mode = "ro" if readonly else "rw"
     db = sqlite3.connect(path.absolute().as_uri() + "?mode=" + mode, uri=True, timeout=2)
@@ -165,12 +169,12 @@ def connect(root, readonly=False):
             db.setconfig(sqlite3.SQLITE_DBCONFIG_DEFENSIVE, True)
         db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 2**20)
         version = db.execute("PRAGMA user_version").fetchone()[0]
-        if version not in (0, 1) or (readonly and version != 1):
+        if version not in (0, 1) or ((readonly or review) and version != 1):
             raise ValueError("unsupported or uninitialized database")
         if readonly:
             db.execute("PRAGMA query_only=ON")
             return db
-        if db.execute("PRAGMA quick_check(1)").fetchone()[0] != "ok":
+        if not review and db.execute("PRAGMA quick_check(1)").fetchone()[0] != "ok":
             raise ValueError("database failed integrity check")
         db.execute("PRAGMA journal_mode=DELETE")
         db.execute("PRAGMA synchronous=EXTRA")
@@ -221,7 +225,12 @@ def entries(db, limit=100, minimum="info", after=None):
 
 class Ledger:
     def __init__(self, root, channels=()):
+        from reviews import SCHEMA
         self.db = connect(root)
+        self.db.executescript(SCHEMA)
+        if not get(self.db, "reviews_enabled"):
+            with self.db:
+                put(self.db, "reviews_enabled", True)
         self.channels = tuple(channels)
         self.cleanup_due = 0
         if not get(self.db, "stream"):
@@ -232,6 +241,7 @@ class Ledger:
         self.db.close()
 
     def record(self, events=(), changes=None, now=None):
+        from reviews import track
         now = int(time.time()) if now is None else now
         db = self.db
         notice = {}
@@ -239,18 +249,21 @@ class Ledger:
         groups = compact(events)
         with db:
             for key, (event, count) in groups.items():
+                seen = event.get("observed_at", now)
                 last = db.execute("SELECT id,last FROM incident WHERE fingerprint=? ORDER BY id DESC LIMIT 1",
                                   (key,)).fetchone()
                 data = details(event)
                 transition = event["event"].endswith(("_offline", "_restored", "_started"))
-                if last and not transition and 0 <= now - last["last"] < COOLDOWN:
+                if last and not transition and 0 <= seen - last["last"] < COOLDOWN:
                     db.execute("UPDATE incident SET last=?,hits=hits+?,body=? WHERE id=?",
-                               (now, count, data, last["id"]))
+                               (seen, count, data, last["id"]))
+                    track(db, last["id"], event, seen)
                     continue
                 severity = event.get("severity", "info")
                 kind = event["event"]
-                db.execute("INSERT INTO incident(fingerprint,first,last,hits,severity,kind,body) "
-                           "VALUES (?,?,?,?,?,?,?)", (key, now, now, count, severity, kind, data))
+                created = db.execute("INSERT INTO incident(fingerprint,first,last,hits,severity,kind,body) "
+                                     "VALUES (?,?,?,?,?,?,?)", (key, seen, seen, count, severity, kind, data))
+                track(db, created.lastrowid, event, seen)
                 total += 1
                 if severity == "high" or kind in ("monitor_restored", "source_restored", "remote_restored"):
                     # Categories are fixed by the program. Never put process metadata in the outbox.
@@ -271,6 +284,7 @@ class Ledger:
             if now >= self.cleanup_due or total:
                 if now >= self.cleanup_due:
                     db.execute("DELETE FROM incident WHERE last<?", (now - HISTORY,))
+                    db.execute("DELETE FROM observation WHERE incident NOT IN (SELECT id FROM incident)")
                     self.cleanup_due = now + 3600
                 if total and db.execute("SELECT max(id) FROM incident").fetchone()[0] > MAX_ROWS:
                     excess = db.execute("SELECT count(*) FROM incident").fetchone()[0] - MAX_ROWS
@@ -278,6 +292,7 @@ class Ledger:
                         db.execute("DELETE FROM incident WHERE id IN "
                                    "(SELECT id FROM incident ORDER BY last,id LIMIT ?)", (excess,))
                         put(db, "expired_by_size", get(db, "expired_by_size", 0) + excess)
+                        db.execute("DELETE FROM observation WHERE incident NOT IN (SELECT id FROM incident)")
         return total
 
     def next_delivery(self, channel, now):

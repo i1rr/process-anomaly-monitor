@@ -3,6 +3,7 @@ from collections import OrderedDict, deque
 import ctypes
 import hashlib
 import os
+import secrets
 import signal
 import socket
 import threading
@@ -13,6 +14,7 @@ from ledger import Ledger, get, identity, MAX_BATCH, single_writer
 from monitor import command, snapshots
 from os_events import EventSource
 from reports import publish
+from reviews import bind, digest
 from routes import Delivery, config
 
 
@@ -114,6 +116,11 @@ class Service:
                        "channels": sorted(delivery.routes), "starts": 0, "exits": 0}
         self.offline, self.valid_frames = False, 0
         self.last_clock = time.time() - time.monotonic()
+        self.policy = digest([get(ledger.db, "stream"), base, self.feed_key, args.interval,
+                              getattr(args, "socket", None)])
+        self.session = secrets.token_hex(16)
+        self.episodes = {}
+        self.high_water = get(ledger.db, "health", {}).get("high_water", 0)
 
     def record(self, events, now, changes=None):
         if self.log.record(events, changes, now):
@@ -204,9 +211,40 @@ class Service:
             warnings.append("Coverage gap")
         if any(now - start > 60 for start in self.delivery.busy.values()):
             warnings.append("Delivery worker delayed")
+        if now < self.high_water:
+            warnings.append("Clock behind checkpoint")
+        self.high_water = max(self.high_water, now)
+        complete = (not self.offline and not self.feed_failed and tick >= self.feed_gap
+                    and now >= self.high_water and not frame.get("truncated") and not frame.get("net_limited")
+                    and not any(e["event"] != "anomaly" for e in events))
+        if not complete:
+            self.session = secrets.token_hex(16)
+        bind(events, frame, self.policy, self.session, complete)
+        # A changed context followed by a return to the old one must reopen
+        # a one-time classification even inside the ordinary cooldown.
+        current = {}
+        for event in events:
+            if event.get("run"):
+                run = event["run"]
+                mark = (event["scope"], event.get("cpu_band"), event.get("parent_start"))
+                previous = self.episodes.get(run)
+                episode = previous[1] if previous and previous[0] == mark else secrets.token_hex(8)
+                event["episode"] = episode
+                if event.get("eligible") == "session":
+                    event["scope"] = digest([event["scope"], episode])
+                current[run] = (mark, episode)
+        self.episodes = current
+        revision = get(self.log.db, "review_revision", 0)
+        ready = complete and bool(self.detector.base["samples"])
+        live_cpu = sorted(e["episode"] for e in events if e.get("eligible") == "session")
+        if (revision != self.health.get("review_revision") or ready != self.health.get("review_ready")
+                or live_cpu != self.health.get("live_cpu")):
+            self.next_health = 0
         update = {}
         if tick >= self.next_health or warnings != self.health.get("warnings"):
             self.health.update(time=now, visible=len(rows), skipped=frame["skipped"],
+                               review_policy=self.policy, review_revision=revision, review_ready=ready,
+                               review_session=self.session, live_cpu=live_cpu, high_water=self.high_water,
                                limited=sum(not p["path"] for p in rows),
                                network_visible=visible_network, file_identity_visible=visible_files,
                                handles_visible=sum(p.get("handles") is not None for p in rows),
@@ -236,7 +274,7 @@ class Service:
                     count = self.pending.get(key, {}).get("omitted", 0)
                     self.pending[key] = dict(event, omitted=count + event["omitted"])
                 else:
-                    self.pending[key] = dict(event, count=count + 1)
+                    self.pending[key] = dict(event, count=count + 1, observed_at=now)
         if flush or update:
             self.record(flush, now, update)
         self.supervisor.progress()
@@ -273,7 +311,7 @@ class Service:
                 self.next_health = 0
                 if not self.offline:
                     self.offline = True
-                    self.health.update(time=int(time.time()), warnings=["Collector offline"])
+                    self.health.update(time=int(time.time()), warnings=["Collector offline"], review_ready=False)
                     self.record([{"event": "monitor_offline", "severity": "high",
                                   "reason": type(exc).__name__}], int(time.time()), {"health": self.health})
                     publish(self.args.state, self.log.db)

@@ -6,6 +6,7 @@ import time
 import unicodedata
 
 from ledger import atomic_write, entries, get
+from reviews import annotate, intact
 
 CHECKS = {
     "process": "Check the executable owner, parent and recent software changes.",
@@ -26,6 +27,8 @@ def inspect(db, now=None):
     state = get(db, "health", {})
     age = now - state.get("time", 0)
     issues = list(state.get("warnings", []))
+    if get(db, "reviews_enabled") and not intact(db):
+        issues.append("Review history integrity failure. Decisions suspended")
     if not state.get("running"):
         issues.append("Stopped")
     elif age < -5 or age > max(120, state.get("interval", 5) * 3 + 60):
@@ -39,7 +42,8 @@ def inspect(db, now=None):
     for name in ("webhook", "telegram", "email"):
         if get(db, "failure." + name):
             issues.append(name + " unavailable")
-    return {**state, "warnings": issues, "age": age, "pending": pending,
+    public = {k: v for k, v in state.items() if k not in ("live_cpu", "review_session", "review_policy")}
+    return {**public, "warnings": issues, "age": age, "pending": pending,
             "oldest_pending": oldest, "unqueued": missed, "report_time": now,
             "expired_by_size": get(db, "expired_by_size", 0)}
 
@@ -129,7 +133,7 @@ def render(db, limit=100, minimum="info", now=None):
                  safe(json.dumps(s, indent=2, sort_keys=True)) + '</pre></details>')
     lines.append('<h2>Recent incidents</h2>')
     count = 0
-    for row in entries(db, limit, minimum):
+    for row in annotate(db, list(entries(db, limit, minimum)), s["report_time"]):
         count += 1
         e = row["evidence"]
         title, check = describe(row)
@@ -138,6 +142,7 @@ def render(db, limit=100, minimum="info", now=None):
                   f'<div><span class="tag {sev}">{sev}</span><b>{safe(title)}</b></div>',
                   f'<time>{stamp(row["last"])} · {row["hits"]} observations</time></div>',
                   '<code><bdi>' + safe(e.get("image", e.get("listener", e.get("reason", "")))) + '</bdi></code>',
+                  '<b>' + safe(row.get("review", {}).get("status", "unreviewed")).title() + '</b> · ',
                   '<span class="muted">' + safe(check) + '</span>',
                   f'<details><summary>Evidence · #{row["id"]}</summary>',
                   f'<p>First observed {stamp(row["first"])} UTC</p>',

@@ -20,6 +20,7 @@ from ledger import (RANK, atomic_write, connect, decode, encode, entries, privat
 from monitor import MAX_BASELINE, command, learn, snapshots
 from reports import describe, inspect, render, stamp
 from runtime import run
+from reviews import annotate, decide, history
 
 VERSION = "1.0.0-rc.3"
 PLATFORM = "windows" if os.name == "nt" else "linux"
@@ -106,7 +107,8 @@ def read_report(args):
             if args.format == "html":
                 page = render(db, args.limit, args.minimum)
             else:
-                data = list(entries(db, args.limit, args.minimum))
+                data = annotate(db, list(entries(db, args.limit, args.minimum)), status["report_time"])
+                recent = history(db) if args.format == "json" else []
     # Never hold a SQLite read transaction while a terminal, disk or pipe is blocked.
     if args.action == "status":
         print(encode(status))
@@ -115,12 +117,13 @@ def read_report(args):
         atomic_write(args.state / "report.html", page)
         print(args.state / "report.html")
     elif args.format == "json":
-        print(encode({"health": status, "incidents": data}))
+        print(encode({"health": status, "incidents": data, "history": recent}))
     else:
         print(encode(status))
         for row in data:
             title, _ = describe(row)
-            print(stamp(row["last"]), row["severity"], title, "x" + str(row["hits"]),
+            print("#" + str(row["id"]), stamp(row["last"]), row["severity"],
+                  row.get("review", {}).get("status", ""), title, "x" + str(row["hits"]),
                   json.dumps(row["evidence"].get("image", row["evidence"].get("listener", ""))))
     return 0
 
@@ -139,6 +142,7 @@ def parser():
             ("observe", "Check another agent over SSH using a separate state directory."),
             ("export", "Emit a redacted journal page for an independent observer."),
             ("status", "Check the last durable checkpoint."),
+            ("decision", "Apply one explicit, revision-checked review from standard input."),
             ("report", "Read recent incidents from local storage.")]:
         sub = commands.add_parser(name, help=desc)
         sub.add_argument("--state", type=Path, default=Path.home() / ".process-anomaly-monitor")
@@ -184,6 +188,12 @@ def main():
         p.error("choose 1 to 1000 incidents")
     if args.action in ("learn", "review", "approve"):
         return candidate(args)
+    if args.action == "decision":
+        raw = sys.stdin.buffer.read(4097)
+        if len(raw) > 4096:
+            raise ValueError("decision too large")
+        print(encode(decide(args.state, decode(raw.decode("utf-8")))))
+        return 0
     if args.action == "observe":
         from witness import observe
         return observe(args)
