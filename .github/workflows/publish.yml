@@ -1,0 +1,47 @@
+name: Publish qualified v1.0.0
+on:
+  push:
+    tags: [v1.0.0]
+
+permissions: {}
+
+concurrency:
+  group: publish-v1.0.0
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.event.created && !github.event.deleted && github.repository == 'i1rr/process-anomaly-monitor'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Require a new tag on current main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/v1.0.0" --jq .sha)" = "$GITHUB_SHA"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Require stable version, release record and successful main packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I -B tools/release_assets.py
+      - name: Publish the exact tested archives once
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/verified-assets"
+          sha256sum -c SHA256SUMS
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/v1.0.0" --jq .sha)" = "$GITHUB_SHA"
+          gh release create v1.0.0 --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "Process Anomaly Monitor v1.0.0" \
+            --notes "Qualification and installation notes at https://github.com/$GITHUB_REPOSITORY/blob/v1.0.0/docs/releases/1.0.0.md" \
+            SHA256SUMS process-anomaly-monitor-1.0.0-*
