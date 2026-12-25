@@ -203,11 +203,12 @@ def pattern(db, scope, now):
                          GROUP BY run ORDER BY first""", (scope, now - 30 * DAY, now)).fetchall()
     if not rows:
         return {}
-    feedback = db.execute("""SELECT action,stamp FROM decision d WHERE scope=? AND
+    feedback = db.execute("""SELECT action,stamp,token FROM decision d WHERE scope=? AND
         action IN ('expected','investigate') AND NOT EXISTS (
         SELECT 1 FROM decision newer WHERE newer.incident=d.incident AND newer.rev>d.rev
         AND newer.action IN ('expected','investigate','undo','defer'))""", (scope,)).fetchall()
-    checked = any(d["action"] == "expected" and d["stamp"] < rows[-1]["first"] for d in feedback)
+    checked = any(d["action"] == "expected" and not d["token"].startswith("batch.")
+                  and d["stamp"] < rows[-1]["first"] for d in feedback)
     blocked = any(d["action"] == "investigate" for d in feedback)
     days = {r["first"] // DAY for r in rows}
     return {"runs": len(rows), "days": len(days), "first": rows[0]["first"],
@@ -304,6 +305,8 @@ def annotate(db, rows, now):
 
 def decide(root, request, now=None):
     """One atomic change, serialized with evidence updates and competing reviewers."""
+    if isinstance(request, dict) and request.get("action") == "batch":
+        return commit_batch(root, request, int(time.time()) if now is None else now)
     if (not isinstance(request, dict) or request.keys() != {"id", "action", "token", "reason"}
             or type(request["id"]) is not int or not 0 < request["id"] < 2**63
             or request["action"] not in ACTIONS or not isinstance(request["reason"], str)
@@ -331,14 +334,169 @@ def decide(root, request, now=None):
         ttl = {"remember": TRIAL, "session": SESSION, "defer": SESSION}.get(action)
         expires = now + ttl if ttl else 0
         ceiling = event["cpu_band"] if action == "session" else 0
-        fields = [number, scope, action, now, expires, ceiling, request["reason"], request["token"]]
-        checksum = digest([revision, fields])
-        rev = db.execute("INSERT INTO decision VALUES(NULL,?,?,?,?,?,?,?,?,?)",
-                         (*fields, checksum)).lastrowid
-        put(db, "review_revision", rev)
-        put(db, "review_tip", [rev, checksum])
-        if rev > MAX_DECISIONS:
-            anchor = db.execute("SELECT rev,digest FROM decision WHERE rev=?", (rev-MAX_DECISIONS,)).fetchone()
-            put(db, "review_anchor", list(anchor))
-            db.execute("DELETE FROM decision WHERE rev<=?", (anchor["rev"],))
+        rev, checksum = append_review(db, revision, number, scope, action, now, expires, ceiling,
+                                      request["reason"], request["token"])
         return {"id": number, "revision": rev, "action": action, "expires": expires, "digest": checksum}
+
+
+def append_review(db, revision, number, scope, action, now, expires, ceiling, reason, token):
+    fields = [number, scope, action, now, expires, ceiling, reason, token]
+    checksum = digest([revision, fields])
+    rev = db.execute("INSERT INTO decision VALUES(NULL,?,?,?,?,?,?,?,?,?)",
+                     (*fields, checksum)).lastrowid
+    put(db, "review_revision", rev)
+    put(db, "review_tip", [rev, checksum])
+    if rev > MAX_DECISIONS:
+        anchor = db.execute("SELECT rev,digest FROM decision WHERE rev=?", (rev-MAX_DECISIONS,)).fetchone()
+        put(db, "review_anchor", list(anchor))
+        db.execute("DELETE FROM decision WHERE rev<=?", (anchor["rev"],))
+    return [rev, checksum]
+
+BATCH_SIZE = 20
+BATCH_GROUPS = 80
+EMPTY_NETWORK = digest([[], []])
+LAUNCHERS = {"bash", "zsh", "dash", "sh", "pwsh", "powershell", "cmd", "conhost", "ssh", "sshd",
+             "cargo", "rustc", "cmake", "msbuild", "dotnet", "npm", "npx", "git", "run-parts", "env",
+             "rundll32", "regsvr32", "msiexec", "schtasks", "wsl", "wslhost", "certutil", "mshta",
+             "installutil", "wmic", "wscript", "cscript", "psexec", "javaw", "taskhostw", "svchost",
+             "codex", "node_repl", "cl", "link", "clang", "gcc", "g++", "curl", "wget", "sudo", "su",
+             "ssh-agent", "gpg", "gpg-agent", "vault", "op", "bw", "security", "systemctl", "docker"}
+
+
+def ordinary_path(path):
+    if not isinstance(path, str) or sensitive(path) or len(path) > 512:
+        return False
+    name = path.casefold().rsplit("/", 1)[-1].removesuffix(".exe")
+    return (bool(name) and name not in LAUNCHERS and not name.startswith(("python", "powershell"))
+            and not any(s in path.casefold() for s in ("password", "credential", "keepass", "bitwarden",
+                                                        "keychain", "keyring", "authenticator", "lastpass"))
+            and (path.startswith("/") or (len(path) > 3 and path[1:3] == ":/"))
+            and not any(s in path.casefold() for s in
+                        ("/downloads/", "/.cache/", "/appdata/local/temp/", "/var/tmp/", "/../")))
+
+
+def ordinary(event, policy):
+    """Recheck the recorded facts rather than accepting a display grouping or client assertion."""
+    ctx = event.get("context", {})
+    program, parent = event.get("image"), event.get("parent")
+    if (event.get("eligible") != "remember" or event.get("details_truncated")
+            or event.get("event") != "anomaly" or event.get("severity") != "review"
+            or event.get("source") or not event.get("run") or not event.get("start")
+            or not event.get("parent_start") or not ordinary_path(program) or not ordinary_path(parent)
+            or event.get("reasons") not in (["new_image"], ["new_parent"])
+            or not policy or ctx.get("policy") != policy or ctx.get("covered") is not True
+            or ctx.get("network") != EMPTY_NETWORK or not ctx.get("file_id") or not ctx.get("parent_file_id")):
+        return False
+    account, uid = event.get("account"), event.get("euid")
+    if account:
+        if (account != ctx.get("parent_user") or uid is not None or account in ("S-1-5-18","S-1-5-19","S-1-5-20")
+                or ctx.get("privilege") != "standard" or ctx.get("parent_privilege") != "standard"):
+            return False
+    elif (type(uid) is not int or uid <= 0 or uid != ctx.get("parent_user")
+          or ctx.get("privilege") != "caps:0" or ctx.get("parent_privilege") != "caps:0"):
+        return False
+    return event.get("scope") == digest([policy, program, parent, account, uid, ctx, event["reasons"]])
+
+
+def repeat_rows(db, now, *, scope=None, issued=None):
+    """Return a first example or a bounded, exact set per context, independent of the alert page."""
+    state = get(db, "health", {})
+    if (not get(db, "reviews_enabled") or not state.get("running") or not state.get("review_ready")
+            or not 0 <= now - state.get("time", 0) <= 120 or not intact(db)):
+        return []
+    issued = now if issued is None else issued
+    rev = head(db)
+    stream = get(db, "stream")
+    if not stream:
+        return []
+    groups = {}
+    # Restrict this scan to observations eligible at collection. A second check below
+    # rejects partial context, sensitive paths and any escalation of the same process.
+    sql = """SELECT o.scope,o.run,i.id,i.first,i.last,i.hits,i.kind,i.severity,
+             d.action,d.token,d.stamp FROM observation o JOIN incident i ON i.id=o.incident
+             LEFT JOIN decision d ON d.rev=(SELECT max(rev) FROM decision WHERE incident=i.id)
+             WHERE o.eligible='remember' AND i.kind='anomaly' AND i.severity='review'
+             AND i.first BETWEEN ? AND ? AND i.last<=?"""
+    params = [now-TRIAL, now, now]
+    if scope is not None:
+        sql += " AND o.scope=?"
+        params.append(scope)
+    sql += """ AND NOT EXISTS (SELECT 1 FROM observation b JOIN incident j ON j.id=b.incident
+              WHERE b.run=o.run AND (j.severity IN ('high','suspicious') OR b.scope!=o.scope))
+              ORDER BY i.id"""
+    for row in db.execute(sql, params):
+        groups.setdefault(row["scope"], []).append(row)
+    ready, seeds = [], []
+    for key, members in groups.items():
+        if len(members) < 3:
+            continue
+        policy = policy_for(db, key)
+        if policy and policy["action"] in ("remember", "session") and policy["expires"] > now:
+            continue
+        if pattern(db, key, now)["investigating"]:
+            continue
+        anchor, candidates = None, []
+        for row in members:
+            if row["action"] == "expected" and not row["token"].startswith("batch.") and row["stamp"] <= now:
+                anchor = row
+            elif row["action"] is None and row["first"] >= now-DAY:
+                candidates.append(row)
+        if anchor:
+            candidates = [r for r in candidates if r["run"] != anchor["run"]]
+        if len(candidates) < (2 if anchor else 3) or len({r["run"] for r in candidates}) < 2:
+            continue
+        candidates = candidates[:BATCH_SIZE]
+        evidence = {}
+        for member in candidates + ([anchor] if anchor else []):
+            raw = db.execute("SELECT body FROM incident WHERE id=?", (member["id"],)).fetchone()[0]
+            e = decode(raw)
+            if e.get("scope") != key or e.get("run") != member["run"] or not ordinary(e, state.get("review_policy")):
+                break
+            evidence[member["id"]] = e
+        else:
+            first = candidates[0]
+            record = dict(first, event=first["kind"], evidence=evidence[first["id"]])
+            record = {k: record[k] for k in ("id", "first", "last", "hits", "severity", "event", "evidence")}
+            info = record["review"] = evaluate(db, record, now, state, rev, {}, issued)
+            if info["status"] != "open" or "expected" not in info["actions"]:
+                continue
+            info["repeats"] = len(candidates)
+            if anchor:
+                items = [[r["id"], r["first"], r["last"], r["hits"], evidence[r["id"]]["pid"]]
+                         for r in candidates]
+                proof = digest(["batch-v1", stream, state.get("review_session"), rev, issued,
+                                anchor["id"], items, evidence])
+                info["batch"] = dict(anchor=anchor["id"], items=items, token=f"{issued}.{proof}")
+                ready.append(record)
+            else:
+                seeds.append(record)
+        if len(ready) >= BATCH_GROUPS:
+            break
+    return (ready + seeds)[:BATCH_GROUPS]
+
+
+def commit_batch(root, request, now):
+    if (request.keys() != {"action", "ids", "reason", "token"} or not isinstance(request["ids"], list)
+            or not 2 <= len(request["ids"]) <= BATCH_SIZE
+            or not all(type(i) is int and 0 < i < 2**63 for i in request["ids"])
+            or not isinstance(request["token"], str) or len(request["token"]) > 84
+            or not isinstance(request["reason"], str) or not 1 <= len(request["reason"].strip())
+            <= len(request["reason"]) <= 160
+            or any(unicodedata.category(c).startswith("C") for c in request["reason"])):
+        raise ValueError("invalid repeat review")
+    ids, token = request["ids"], request["token"]
+    issued = int(token.partition(".")[0])
+    if not 0 <= now - issued <= 300:
+        raise ValueError("repeat preview expired")
+    with closing(connect(root, review=True)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        entry = db.execute("SELECT scope FROM observation WHERE incident=?", (ids[0],)).fetchone()
+        rows = repeat_rows(db, now, scope=entry["scope"], issued=issued) if entry else []
+        batch = rows[0]["review"].get("batch") if rows else None
+        if not batch or token != batch["token"] or ids != [item[0] for item in batch["items"]]:
+            raise ValueError("repeat evidence changed, refresh and review again")
+        rev = head(db)
+        for number in ids:
+            rev = append_review(db, rev, number, entry["scope"], "expected", now,
+                                0, 0, request["reason"], "batch." + token)
+        return dict(ids=ids, action="batch", revision=rev[0], digest=rev[1])

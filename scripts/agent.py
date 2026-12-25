@@ -20,9 +20,9 @@ from ledger import (RANK, atomic_write, connect, decode, encode, entries, privat
 from monitor import MAX_BASELINE, command, learn, snapshots
 from reports import describe, inspect, render, stamp, trends
 from runtime import run
-from reviews import annotate, decide, history
+from reviews import annotate, decide, history, repeat_rows
 
-VERSION = "1.0.0-rc.7"
+VERSION = "1.0.0-rc.8"
 PLATFORM = "windows" if os.name == "nt" else "linux"
 SOURCE = "local:" + socket.gethostname()
 
@@ -110,6 +110,8 @@ def read_report(args):
                 now = status["report_time"]
                 data = annotate(db, list(entries(db, args.limit, args.minimum, priority_since=now-86400)), now)
                 recent = history(db) if args.format == "json" else []
+                repeats = (repeat_rows(db, now) if args.format == "json" and args.minimum == "info"
+                           and args.limit == 1000 else [])
     # Never hold a SQLite read transaction while a terminal, disk or pipe is blocked.
     if args.action == "status":
         print(encode(status))
@@ -118,7 +120,7 @@ def read_report(args):
         atomic_write(args.state / "report.html", page)
         print(args.state / "report.html")
     elif args.format == "json":
-        print(encode({"health": status, "incidents": data, "history": recent}))
+        print(encode({"health": status, "incidents": data, "history": recent, "repeats": repeats}))
     else:
         print(encode(status))
         for row in data:
@@ -165,8 +167,10 @@ def parser():
         if name == "export":
             sub.add_argument("--after", type=int, default=0)
         if name == "inbox":
-            sub.add_argument("--id", type=int)
-            sub.add_argument("--history", action="store_true")
+            selection = sub.add_mutually_exclusive_group()
+            selection.add_argument("--id", type=int)
+            selection.add_argument("--history", action="store_true")
+            selection.add_argument("--repeats", action="store_true", help="Review matched routine incidents.")
         if name == "learn":
             sub.add_argument("--samples", type=int, default=60)
         if name == "approve":
@@ -212,7 +216,7 @@ def main():
             with closing(connect(args.state, readonly=True)) as db:
                 print(encode(history(db, 8192)))
             return 0
-        return interactive(args.state, args.id)
+        return interactive(args.state, args.id, args.repeats)
     if args.action == "observe":
         from witness import observe
         return observe(args)
