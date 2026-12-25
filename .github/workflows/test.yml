@@ -26,6 +26,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - os: ubuntu-24.04
+            config: Release
           - os: ubuntu-26.04
             config: Release
           - os: windows-2025-vs2026
@@ -52,10 +54,15 @@ jobs:
       - shell: pwsh
         run: ./.github/setup-cmake.ps1
       - name: Refresh supported Ubuntu build and runtime packages
-        if: runner.os == 'Linux'
+        if: matrix.os == 'ubuntu-26.04'
         run: |
           sudo apt-get -qq update
           sudo apt-get install --only-upgrade -y gcc-15 g++-15 clang-22 openssh-client libssl3t64 openssl
+      - name: Refresh supported Ubuntu 24.04 build and runtime packages
+        if: matrix.os == 'ubuntu-24.04'
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get install --only-upgrade -y gcc-13 g++-13 openssh-client libsqlite3-0 libssl3t64 openssl
       - name: Record toolchain versions
         run: |
           cmake --version
@@ -67,7 +74,7 @@ jobs:
       - name: Report handle and descriptor counts over 100 full scans
         run: ctest --test-dir build -C ${{ matrix.config }} -R "^snapshots$" --verbose
       - name: Test SSH and HTTPS on loopback with temporary keys
-        if: runner.os == 'Linux' && matrix.config == 'Release'
+        if: matrix.os == 'ubuntu-26.04' && matrix.config == 'Release'
         run: |
           mkdir "$RUNNER_TEMP/ssh-fixture"
           (cd "$RUNNER_TEMP/ssh-fixture" && apt-get download openssh-server && dpkg-deb -x openssh-server_*.deb .)
@@ -94,7 +101,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: matrix.config == 'Release' && github.event_name != 'pull_request'
         with:
-          name: monitor-${{ runner.os }}-${{ github.sha }}
+          name: monitor-${{ matrix.os }}-${{ github.sha }}
           path: out/release/*
           if-no-files-found: error
           retention-days: 30
