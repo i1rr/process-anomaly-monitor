@@ -13,7 +13,7 @@
 namespace monitor {
 namespace fs = std::filesystem;
 namespace {
-std::optional<Process> read_stat(const fs::path& path, std::uint64_t hz) {
+std::optional<Process> read_stat(const fs::path& path, std::uint64_t hz) try {
     std::ifstream file(path, std::ios::binary);
     const std::string stat{std::istreambuf_iterator<char>(file), {}};
     // Field 2 (comm) may itself contain spaces, newlines and parentheses.
@@ -38,6 +38,9 @@ std::optional<Process> read_stat(const fs::path& path, std::uint64_t hz) {
     p.cpu_us = (total / hz) * 1000000 + (total % hz) * 1000000 / hz;
     p.start = start;
     return p;
+} catch (const std::ios_base::failure&) {
+    // The process can disappear while the kernel is producing its stat record.
+    return {};
 }
 
 std::optional<std::uint32_t> effective_uid(const fs::path& path) {

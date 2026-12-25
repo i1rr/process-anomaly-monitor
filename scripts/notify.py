@@ -7,6 +7,7 @@ import re
 import threading
 import time
 from urllib.parse import urlsplit
+from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 LABELS = {
@@ -59,9 +60,13 @@ class Ntfy:
             "Authorization": "Bearer " + self.token, "Title": "Process anomaly monitor",
             "Priority": priority, "Content-Type": "text/plain; charset=utf-8",
         })
-        with self.opener.open(request, timeout=5) as response:
-            if not 200 <= response.status < 300:
-                raise OSError("push delivery failed")
+        try:
+            with self.opener.open(request, timeout=5) as response:
+                if not 200 <= response.status < 300:
+                    raise OSError("push delivery failed")
+        except HTTPError as error:
+            error.close()
+            raise
 
 
 class Push:

@@ -1,9 +1,11 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import tracemalloc
 import unittest
 from unittest.mock import patch
@@ -85,9 +87,12 @@ class ObserverTests(unittest.TestCase):
                 next(frames)
 
     def test_invalid_output(self):
-        with snapshots([sys.executable, "-c", "print('invalid')"], 5) as frames:
-            with self.assertRaises(ValueError):
-                next(frames)
+        before = threading.active_count()
+        for text in ["invalid", '{"pid":1,"pid":2}', "[" * 2000]:
+            with snapshots([sys.executable, "-c", f"print({text!r})"], 5) as frames:
+                with self.assertRaises(ValueError):
+                    next(frames)
+        self.assertEqual(threading.active_count(), before)
 
     def test_ssh_uses_known_hosts_and_restricts_input(self):
         cmd = command("./collector", "my-server", 5)
@@ -125,7 +130,17 @@ class ObserverTests(unittest.TestCase):
 
             self.assertEqual(run("learn", "--samples", "4")[-1]["samples"], 4)
             before = path.read_bytes()
-            events = run("watch", "--once")
+            extra = Path(tmp) / ("fixture-worker" + Path(collector).suffix)
+            shutil.copy2(collector, extra)
+            with subprocess.Popen([str(extra), "--interval", "1"], stdout=subprocess.PIPE) as child:
+                try:
+                    self.assertTrue(child.stdout.readline())
+                    events = run("watch", "--once")
+                    matches = [e for e in events if e.get("pid") == child.pid]
+                    self.assertEqual(len(matches), 1)
+                    self.assertIn("new_image", matches[0]["reasons"])
+                finally:
+                    child.terminate()
             self.assertEqual(events[0]["event"], "health")
             self.assertGreater(events[0]["visible"], 0)
             self.assertEqual(path.read_bytes(), before)

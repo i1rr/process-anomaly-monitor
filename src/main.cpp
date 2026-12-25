@@ -9,6 +9,7 @@
 
 int main(int argc, char** argv) try {
     using namespace std::chrono;
+    std::ios::sync_with_stdio(false);
     unsigned interval = 5;
     const bool once = argc == 2 && std::string_view(argv[1]) == "--once";
     if (argc == 3 && std::string_view(argv[1]) == "--interval") {

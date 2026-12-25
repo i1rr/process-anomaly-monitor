@@ -22,7 +22,8 @@ from notify import NoRedirect, Ntfy
 @unittest.skipUnless(__name__ == "__main__", "run on the Linux integration runner")
 class TransportTests(unittest.TestCase):
     def setUp(self):
-        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        # OpenSSH checks ownership all the way up to the user's home directory.
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(dir=Path.home())))
 
     def test_authenticated_https_and_failed_trust(self):
         cert, key = self.root / "cert.pem", self.root / "key.pem"

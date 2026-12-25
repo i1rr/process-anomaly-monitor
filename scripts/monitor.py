@@ -30,6 +30,13 @@ MAX_EVENTS = 100
 COOLDOWN = 600
 
 
+def unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("duplicate JSON field")
+    return fields
+
+
 def command(collector, host, interval):
     if host:
         # OpenSSH passes its remote command through the login shell.
@@ -82,7 +89,7 @@ def snapshots(cmd, timeout):
                 if line is None:
                     raise EOFError("collector stopped or frame incomplete")
                 try:
-                    yield json.loads(line.decode("utf-8"))
+                    yield json.loads(line.decode("utf-8"), object_pairs_hook=unique_fields)
                 except (ValueError, RecursionError) as error:
                     raise ValueError("invalid collector JSON") from error
 
@@ -134,7 +141,7 @@ def load_baseline(path, source):
         data = file.read(MAX_BASELINE + 1)
     if len(data) > MAX_BASELINE:
         raise ValueError("baseline exceeds capacity")
-    base = json.loads(data.decode("utf-8"))
+    base = json.loads(data.decode("utf-8"), object_pairs_hook=unique_fields)
     validate_baseline(base, source)
     return base
 
@@ -293,6 +300,6 @@ if __name__ == "__main__":
         sys.exit(main())
     except KeyboardInterrupt:
         sys.exit(130)
-    except (OSError, EOFError, ValueError) as exc:
+    except (OSError, EOFError, ValueError, RecursionError) as exc:
         print(f"Monitor error: {exc}", file=sys.stderr)
         sys.exit(1)
