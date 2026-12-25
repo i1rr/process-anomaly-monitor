@@ -21,7 +21,7 @@ class UserInstall(unittest.TestCase):
             shutil.copytree(package, runtime)
             for name in ("state", "reports"):
                 (home / name).mkdir(mode=0o700)
-            for name in ("review_hosts.py", "user_monitor.py"):
+            for name in ("review_hosts.py", "user_monitor.py", "review_window.py", "ProcessReview.ps1"):
                 shutil.copyfile(SOURCE / name, home / name)
             (home / "review.json").write_text("{}", encoding="utf-8")
             py = [str(runtime / "python/pythonw.exe"), "-I", "-B"]
@@ -39,6 +39,7 @@ class UserInstall(unittest.TestCase):
                 self.assertTrue(summary["hosts"]["Windows"]["running"])
                 self.assertGreater(summary["hosts"]["Windows"]["visible"], 0)
                 self.assertIn(b"Content-Security-Policy", (home / "reports/index.html").read_bytes())
+                subprocess.run([*py, home / "review_hosts.py", "--test-inbox"], cwd=home, check=True, timeout=35)
             finally:
                 (home / "state/pause").touch()
                 native.wait(timeout=30)

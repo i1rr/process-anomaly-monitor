@@ -49,6 +49,8 @@ __pycache__/
 .env
 *.sqlite3*
 routes.json
+advisor.json
+review.json
 report.html
 candidate.json
 baseline.json

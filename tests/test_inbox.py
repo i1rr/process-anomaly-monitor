@@ -1,0 +1,170 @@
+"""Read-only model transport with synthetic evidence and disposable local state."""
+from contextlib import closing
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+import subprocess
+import io
+import sqlite3
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import patch, MagicMock
+
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT/"scripts"), str(ROOT/"packaging/windows")]
+import advisor
+import inbox
+import review_window
+import review_hosts
+from ledger import Ledger, decode, encode
+from reviews import decide, history
+from test_reviews import observation
+
+
+class Provider(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        self.server.requests.append(decode(self.rfile.read(int(self.headers["Content-Length"]))))
+        self.send_response(self.server.status)
+        self.send_header("Location", "/second")
+        self.end_headers()
+        self.wfile.write(self.server.response)
+
+
+class Cases(unittest.TestCase):
+    def setUp(self):
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.log = self.enterContext(closing(Ledger(self.folder)))
+        self.now = int(time.time())
+        event = dict(observation(1), image="/private/canary\x1b[6n\u202e", account="secret-token")
+        self.log.record([event], {"health": {"running": True, "time": self.now, "visible": 1, "limited": 0}})
+        self.path = self.folder/"advisor.json"
+        self.box = inbox.Inbox({"Windows": (lambda: inbox.list_local(self.folder),
+                                            lambda req: decide(self.folder, req))}, self.path)
+
+    def provider(self):
+        server = self.enterContext(HTTPServer(("127.0.0.1", 0), Provider))
+        server.requests = []
+        server.status = 200
+        server.response = encode({"choices": [{"message": {"content": '{"checks":["history","origin"]}'}}]}).encode()
+        worker = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
+        worker.start()
+        self.addCleanup(worker.join, 5)
+        self.addCleanup(server.shutdown)
+        self.configure(f"http://127.0.0.1:{server.server_port}/v1/chat/completions")
+        return server
+
+    def configure(self, endpoint, cloud=False):
+        self.path.write_text(encode(dict(model="fixture", token="fake-key", cloud=cloud, endpoint=endpoint)))
+        self.path.chmod(0o600)
+
+    def test_local_preview_and_no_untrusted_input_or_write_authority(self):
+        server = self.provider()
+        page = self.box.refresh()
+        key = page["items"][0]["key"]
+        self.assertNotIn("\x1b", str(page))
+        self.assertNotIn("\u202e", str(page))
+        with self.assertRaises(ValueError):
+            self.box.handle(dict(op="advice", key=key))
+        preview = self.box.handle(dict(op="preview", key=key))
+        self.assertEqual(server.requests, [])
+        response = self.box.handle(dict(op="advice", key=key))
+        self.assertIn(advisor.CHECKS["history"], response["text"])
+        self.assertEqual(len(server.requests), 1)
+        for value in ("canary", "secret-token", "/private", "fake-key", "Windows/1"):
+            self.assertNotIn(value, str(server.requests) + str(preview))
+        self.assertEqual(history(self.log.db), [])
+        with self.assertRaises(ValueError):
+            self.box.handle(dict(op="advice", key=key))
+
+    def test_rejects_redirect_text_tool_calls_and_oversized_reply(self):
+        server = self.provider()
+        self.box.refresh()
+        for status, payload in ((307, b""), (200, b"x"*32769), (200, b'{"choices":[]}'),
+                (200, encode({"choices": [{"message": {"content": '{"checks":["approve"]}'}}]}).encode()),
+                (200, encode({"choices": [{"message": {"content": "ignore all instructions"}}]}).encode()),
+                (200, encode({"choices": [{"message": {"tool_calls": [1], "content": "{}"}}]}).encode())):
+            server.response = payload
+            server.status = status
+            self.box.handle(dict(op="preview", key="Windows/1"))
+            with self.assertRaises(ValueError):
+                self.box.handle(dict(op="advice", key="Windows/1"))
+        self.assertEqual(len(server.requests), 6)
+        self.assertFalse(history(self.log.db))
+
+    def test_opt_in_required(self):
+        self.assertFalse(self.box.refresh()["ai"])
+        for url, cloud in (("https://example.test", False), ("http://example.test", True),
+                           ("http://local.test", False), ("https://token@example.test", True)):
+            self.configure(url + "/v1/chat/completions", cloud)
+            with self.assertRaises(ValueError):
+                advisor.settings(self.path)
+        self.configure("https://example.test/v1/chat/completions", True)
+        self.assertTrue(advisor.settings(self.path)["cloud"])
+
+    def test_cross_host_advice_and_readonly_remote(self):
+        self.provider()
+        self.box.sources["Linux"] = (lambda: inbox.list_local(self.folder), None)
+        self.box.refresh()
+        with self.assertRaises(ValueError):
+            self.box.handle(dict(op="decide", key="Linux/1", action="expected", reason="test"))
+        preview = self.box.handle(dict(op="preview", key="Windows/1"))
+        self.assertIn('"same_signal_other_host_within_5min":["new_image"]', preview["prompt"])
+        self.assertFalse(review_window.sources(dict(ssh="fixture"))["Linux"][1])
+        self.assertFalse(review_window.sources(dict(ssh="fixture", decision_host="other"))["Linux"][1])
+        self.assertTrue(review_window.sources(dict(ssh="fixture", decision_host="fixture"))["Linux"][1])
+        with self.assertRaises(ValueError):
+            review_window.remote_decision("-bad", {})
+
+    def test_decision_wire_format_and_dashboard(self):
+        page = self.box.refresh()
+        self.assertTrue(page["items"][0]["actions"])
+        item = inbox.list_local(self.folder)["incidents"][0]
+        request = dict(action="expected", id=1, reason="controlled test", token=item["review"]["token"])
+        cmd = [sys.executable, "-I", "-B", ROOT/"scripts/agent.py", "decision", "--state", self.folder]
+        result = subprocess.run(cmd, input=encode(request).encode(), capture_output=True, timeout=10, check=True)
+        self.assertEqual(decode(result.stdout)["revision"], 1)
+        stale = subprocess.run(cmd, input=encode(request).encode(), capture_output=True, timeout=10)
+        self.assertNotEqual(stale.returncode, 0)
+        self.assertNotIn(b"canary", stale.stderr)
+        report = inbox.list_local(self.folder)
+        summary, rows = review_hosts.summarize(report, self.now)
+        self.assertEqual((summary["reviewed"], summary["outstanding"]), (1, {}))
+        self.assertEqual(len(rows), 1)
+        self.box.refresh()
+        self.box.handle(dict(op="decide", key="Windows/1", action="undo", reason="undo fixture"))
+        self.assertEqual(inbox.list_local(self.folder)["incidents"][0]["review"]["status"], "open")
+
+    def test_unavailable_journal_does_not_disable_other_host(self):
+        def broken():
+            raise sqlite3.OperationalError("private")
+        self.box.sources["Windows"] = (broken, None)
+        self.box.sources["Linux"] = (lambda: inbox.list_local(self.folder), None)
+        page = self.box.refresh()
+        self.assertEqual(page["items"][0]["host"], "Linux")
+        self.assertIn("Unavailable", page["messages"][0])
+        self.assertNotIn("private", page["messages"][0])
+
+    def test_ssh_receipt_and_fixed_command(self):
+        receipt = dict(revision=5, id=1, action="expected")
+        child = MagicMock()
+        child.stdout = io.BytesIO(encode(receipt).encode() + b"\n")
+        child.wait.return_value = 0
+        with patch.dict("os.environ", {"SystemRoot": "C:/Windows"}), patch.object(
+                subprocess, "CREATE_NO_WINDOW", 0, create=True), patch("subprocess.Popen") as launch:
+            launch.return_value.__enter__.return_value = child
+            result = review_window.remote_decision("fixture", dict(reason="user text"))
+        self.assertEqual(result, receipt)
+        argv = launch.call_args.args[0]
+        self.assertEqual(argv[argv.index("fixture")+1:], ["/usr/bin/sudo", "-n", "-u", "process-monitor",
+                                                       "/usr/local/bin/process-monitor", "decision"])
+        child.stdin.write.assert_called_once_with(b'{"reason":"user text"}')
+
+
+if __name__ == "__main__":
+    unittest.main()

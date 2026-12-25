@@ -65,6 +65,8 @@ def summarize(report, now):
     if len(rows) == LIMIT and min(r["last"] for r in rows) >= now - 86400:
         warnings.append("At least 1,000 active incidents. Review the journal for the full window.")
     active, counts, flagged = [], Counter(), []
+    outstanding = Counter()
+    suggested = reviewed = deferred = 0
     for row in rows:
         if row["last"] < now - 86400:
             continue
@@ -77,16 +79,30 @@ def summarize(report, now):
         item = {"id": int(row["id"]), "level": row["severity"], "last": int(row["last"]),
                 "first": int(row["first"]), "program": basename(evidence.get("image")),
                 "parent": basename(evidence.get("parent")), "reasons": [r[:60] for r in reasons[:12]]}
+        review = row.get("review", {})
+        status = review.get("status", "open")
+        item["status"] = status
         counts[row["severity"]] += 1
-        if row["severity"] in ("high", "suspicious"):
+        if status in ("expected", "remembered", "session"):
+            reviewed += 1
+        elif status == "deferred":
+            deferred += 1
+        elif row["severity"] != "info":
+            outstanding[row["severity"]] += 1
+        if review.get("preview"):
+            suggested += 1
+        if (status in ("open", "investigate", "monitor")
+                and (row["severity"] in ("high", "suspicious") or status == "investigate")):
             flagged.append(item)
         active.append((item, evidence))
     order = lambda item: (LEVELS.index(item["level"]), -item["last"])
     flagged.sort(key=order)
-    active.sort(key=lambda pair: order(pair[0]))
+    active.sort(key=lambda pair: (pair[0]["status"] not in ("open", "investigate", "monitor"), order(pair[0])))
     summary = {k: health.get(k) for k in ("running", "time", "progress", "visible", "limited", "pending",
                                           "network_visible", "file_identity_visible", "io_visible")}
-    summary.update(warnings=warnings, counts=dict(counts), flags=flagged[:50],
+    summary.update(warnings=warnings, counts=dict(counts), outstanding=dict(outstanding),
+                   suggestions=suggested, reviewed=reviewed, deferred=deferred,
+                   learning="active" if health.get("review_ready") else "limited", flags=flagged[:50],
                    more_flags=max(0, len(flagged) - 50))
     return summary, active
 
@@ -115,9 +131,11 @@ def card(name, summary, rows):
     out = [f'<article><div class="row"><h2>{name}</h2><strong class="{style}">{state}</strong></div>',
            f'<small>Checkpoint {stamp(summary["time"])}</small>', '<div class="stats">']
     for key in LEVELS[:3]:
-        out.append(f'<span class="{key}"><b>{summary["counts"].get(key, 0)}</b>{key.title()}</span>')
+        out.append(f'<span class="{key}"><b>{summary["outstanding"].get(key, 0)}</b>{key.title()}</span>')
     visible, limited = int(summary["visible"]), int(summary["limited"])
-    out.append(f'</div><div>{visible} visible · {visible-limited} readable paths</div>')
+    out.append(f'</div><div>{summary["reviewed"]} reviewed · {summary["deferred"]} deferred · '
+               f'{summary["suggestions"]} suggestions · learning {summary["learning"]}</div>'
+               f'<div>{visible} visible · {visible-limited} readable paths</div>')
     out.append(f'<small>File IDs {safe(summary["file_identity_visible"])} · '
                f'Socket owners {safe(summary["network_visible"])} · I/O {safe(summary["io_visible"])}</small>')
     if summary["warnings"]:
@@ -129,7 +147,7 @@ def card(name, summary, rows):
         title = item["program"] or evidence.get("listener") or "Monitor"
         reasons = ", ".join(r.replace("_", " ") for r in item["reasons"])
         out.append(f'<details><summary><em class="{level}">{level}</em><b>{safe(title)}</b>'
-                   f'<br>{safe(reasons)}<br><small>#{item["id"]} · Last seen {stamp(item["last"])}</small>'
+                   f'<br>{safe(reasons)}<br><small>#{item["id"]} · {safe(item["status"])} · Last seen {stamp(item["last"])}</small>'
                    f'</summary><pre>{safe_json(evidence)}</pre></details>')
     out.append("</article>")
     return "".join(out)
@@ -160,8 +178,8 @@ def generate(sources, now):
             '<title>Process Anomaly Monitor · Daily review</title><style>' + STYLE +
             '</style></head><body><main><header>PROCESS ANOMALY MONITOR</header>'
             '<h1>Last 24 hours</h1><div>Generated ' + stamp(now) + '</div>'
-            '<p>Counts are distinct incidents active during this window. Expand an item for evidence. '
-            'Check unfamiliar activity against the workload at that time.</p><section>' + "".join(cards) +
+            '<p>Priority counts show items still needing attention. Reviewed activity stays below. '
+            'Open <b>Process Review</b> from Start to review evidence or change a decision.</p><section>' + "".join(cards) +
             '</section><aside>Private snapshot. Run the report shortcut again to refresh both machines. '
             'Times use this PC’s time zone. Missing permissions can hide activity.</aside></main></body></html>')
     return result, page.encode("utf-8")
@@ -185,7 +203,11 @@ def main():
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] in (["--open"], ["--refresh"]):
+    if sys.argv[1:] in (["--inbox"], ["--test-inbox"]):
+        sys.path[:0] = [str(ROOT), str(RUNTIME / "scripts")]
+        from review_window import launch
+        sys.exit(launch(sys.argv[1] == "--test-inbox"))
+    elif sys.argv[1:] in (["--open"], ["--refresh"]):
         # Open only freshly generated HTML. A failed host still gets its own card.
         rc = subprocess.run([str(PYTHON), "-I", "-B", str(Path(__file__).resolve())],
                             cwd=ROOT, creationflags=subprocess.CREATE_NO_WINDOW,

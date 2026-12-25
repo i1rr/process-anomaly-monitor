@@ -22,7 +22,7 @@ from reports import describe, inspect, render, stamp
 from runtime import run
 from reviews import annotate, decide, history
 
-VERSION = "1.0.0-rc.3"
+VERSION = "1.0.0-rc.4"
 PLATFORM = "windows" if os.name == "nt" else "linux"
 SOURCE = "local:" + socket.gethostname()
 
@@ -143,6 +143,7 @@ def parser():
             ("export", "Emit a redacted journal page for an independent observer."),
             ("status", "Check the last durable checkpoint."),
             ("decision", "Apply one explicit, revision-checked review from standard input."),
+            ("inbox", "Review incidents interactively and confirm individual decisions."),
             ("report", "Read recent incidents from local storage.")]:
         sub = commands.add_parser(name, help=desc)
         sub.add_argument("--state", type=Path, default=Path.home() / ".process-anomaly-monitor")
@@ -161,6 +162,9 @@ def parser():
             sub.add_argument("--remote", default="process-monitor")
         if name == "export":
             sub.add_argument("--after", type=int, default=0)
+        if name == "inbox":
+            sub.add_argument("--id", type=int)
+            sub.add_argument("--history", action="store_true")
         if name == "learn":
             sub.add_argument("--samples", type=int, default=60)
         if name == "approve":
@@ -194,6 +198,13 @@ def main():
             raise ValueError("decision too large")
         print(encode(decide(args.state, decode(raw.decode("utf-8")))))
         return 0
+    if args.action == "inbox":
+        from inbox import interactive
+        if args.history:
+            with closing(connect(args.state, readonly=True)) as db:
+                print(encode(history(db, 8192)))
+            return 0
+        return interactive(args.state, args.id)
     if args.action == "observe":
         from witness import observe
         return observe(args)
