@@ -10,6 +10,10 @@ The monitor observes activity. It cannot certify host integrity. Read the [threa
 - Protect configuration and backups. Create a separate revocable credential for each optional route. Stop delivery or drain pending work before changing recipients. Rotate any exposed credential at its provider. Protect the OpenSSH configuration, known hosts and private key of an optional independent observer. See [operations](docs/operations.md).
 - Back up a stopped service's complete state directory privately. Restore a reviewed reference together with its matching receipt. Test recovery outside the live service. Restart the monitor and verify advancing progress. Retain evidence of any gap.
 
+## Publishing changes
+
+Keep machine-specific evidence outside the checkout and use invented examples in tests. Set a GitHub no-reply identity before committing. Run `python -I -B tools/public_check.py --local` against the staged index and scan staged changes with `gitleaks git --staged --redact=100 --ignore-gitleaks-allow`. CI also checks the index and reachable Git history. A clean scan cannot establish that every value is safe to publish. Review changed files, messages, generated archives and logs before sharing.
+
 ## Dependency review
 
 The application uses C++20, platform APIs and the Python standard library. There is no pip dependency tree. The Linux host supplies libc, libstdc++, Python 3.11 or later, SQLite and TLS. Windows packages include an isolated [CPython 3.15.3 x64 runtime](https://www.python.org/downloads/release/python-3153/) checked against the upstream SHA-256. The reference embedded runtime reports SQLite 3.53.4 and OpenSSL 3.5.10. Windows uses the static MSVC runtime for the native executables. Refresh the package when bundled components need security fixes.
