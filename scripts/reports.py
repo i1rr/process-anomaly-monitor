@@ -6,7 +6,7 @@ import time
 import unicodedata
 
 from ledger import atomic_write, entries, get
-from reviews import annotate, intact
+from reviews import ACTIONS, annotate, intact
 
 CHECKS = {
     "process": "Check the executable owner, parent and recent software changes.",
@@ -48,6 +48,35 @@ def inspect(db, now=None):
     return {**public, "warnings": issues, "age": age, "pending": pending, "observed_24h": totals,
             "oldest_pending": oldest, "unqueued": missed, "report_time": now,
             "expired_by_size": get(db, "expired_by_size", 0)}
+
+
+def trends(db, now=None):
+    """Aggregate only retained observations. Never include process text, IDs or review notes."""
+    status = inspect(db, now)
+    now = status["report_time"]
+    days = []
+    enabled = get(db, "reviews_enabled", False)
+    for offset in range(6, -1, -1):
+        end = now - offset * 86400
+        start = end - 86400
+        # Attribute each incident once to the window in which it opened.
+        counts = db.execute("""SELECT count(*),coalesce(sum(severity='high'),0),
+               coalesce(sum(severity='suspicious'),0),coalesce(sum(kind IN
+               ('coverage_gap','event_source_gap','monitor_offline','source_offline',
+                'restart_gap','visibility_drop','incident_overflow','detection_overflow')),0)
+               FROM incident WHERE first>? AND first<=?""", (start, end)).fetchone()
+        day = dict(ending_utc=stamp(end), opened=counts[0], high=counts[1], suspicious=counts[2],
+                   interruptions=counts[3])
+        if enabled:
+            observations, scopes = db.execute("""SELECT count(*),count(DISTINCT scope)
+                FROM observation WHERE start>? AND start<=?""", (start, end)).fetchone()
+            day.update(snapshot_findings=observations, distinct_contexts=scopes,
+                       decisions={k: count for k, count in db.execute("""SELECT action,count(*) FROM decision
+                           WHERE stamp>? AND stamp<=? GROUP BY action""", (start, end)) if k in ACTIONS})
+        days.append(day)
+    return dict(running=status.get("running") is True, checkpoint_age_s=int(status["age"]),
+                health_warnings=len(status["warnings"]), evicted=int(status["expired_by_size"]),
+                decisions_intact=enabled and intact(db), days=days)
 
 
 def safe(value):

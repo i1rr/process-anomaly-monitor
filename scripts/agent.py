@@ -18,11 +18,11 @@ from detector import new_baseline, validate_baseline
 from ledger import (RANK, atomic_write, connect, decode, encode, entries, private_dir,
                     read_private, single_writer)
 from monitor import MAX_BASELINE, command, learn, snapshots
-from reports import describe, inspect, render, stamp
+from reports import describe, inspect, render, stamp, trends
 from runtime import run
 from reviews import annotate, decide, history
 
-VERSION = "1.0.0-rc.5"
+VERSION = "1.0.0-rc.6"
 PLATFORM = "windows" if os.name == "nt" else "linux"
 SOURCE = "local:" + socket.gethostname()
 
@@ -143,6 +143,7 @@ def parser():
             ("observe", "Check another agent over SSH using a separate state directory."),
             ("export", "Emit a redacted journal page for an independent observer."),
             ("status", "Check the last durable checkpoint."),
+            ("trends", "Read seven daily counts without process names, addresses, IDs or notes."),
             ("decision", "Apply one explicit, revision-checked review from standard input."),
             ("inbox", "Review incidents interactively and confirm individual decisions."),
             ("report", "Read recent incidents from local storage.")]:
@@ -193,6 +194,12 @@ def main():
         p.error("choose 1 to 1000 incidents")
     if args.action in ("learn", "review", "approve"):
         return candidate(args)
+    if args.action == "trends":
+        with closing(connect(args.state, readonly=True)) as db:
+            db.execute("BEGIN")
+            result = trends(db)
+        print(encode(result))
+        return 0
     if args.action == "decision":
         raw = sys.stdin.buffer.read(4097)
         if len(raw) > 4096:

@@ -9,7 +9,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import reviews as r
 from ledger import DAY, Ledger, connect, entries, get
-from reports import inspect
+from reports import inspect, trends
 from detector import Detector, new_baseline
 from test_detector import process, frame
 
@@ -193,6 +193,20 @@ class Reviews(unittest.TestCase):
         self.assertEqual(stats["memory_mib_median"], 32)
         self.assertFalse(base["profiles"])
         self.assertEqual(r.typical(self.db, observation(1)["role"], T+31*DAY), {})
+
+    def test_weekly_counts_omit_sensitive_fields(self):
+        self.sample(1, T)
+        self.sample(2, T+1)
+        self.apply("expected", T+1)
+        self.log.record([dict(event="monitor_offline", severity="high", reason="sensitive")], now=T+DAY)
+        data = trends(self.db, T+DAY)
+        self.assertEqual(len(data["days"]), 7)
+        self.assertEqual(data["days"][-2]["opened"], 1)
+        latest = data["days"][-1]
+        self.assertEqual((latest["opened"], latest["high"], latest["interruptions"]), (2, 1, 1))
+        self.assertEqual(latest["decisions"], {"expected": 1})
+        for text in ("sensitive", "confirmed test workload", "worker", "parent", "account", "policy"):
+            self.assertNotIn(text, str(data))
 
 
 if __name__ == "__main__":
