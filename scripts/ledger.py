@@ -253,6 +253,7 @@ class Ledger:
         db = self.db
         notice = {}
         total = 0
+        high = 0
         groups = compact(events)
         with db:
             for key, (event, count) in groups.items():
@@ -272,13 +273,19 @@ class Ledger:
                                      "VALUES (?,?,?,?,?,?,?)", (key, seen, seen, count, severity, kind, data))
                 track(db, created.lastrowid, event, seen)
                 total += 1
+                high += int(severity == "high")
                 if severity == "high" or kind in ("monitor_restored", "source_restored", "remote_restored"):
                     # Categories are fixed by the program. Never put process metadata in the outbox.
                     category = "anomaly" if kind == "anomaly" else kind
                     notice[category] = notice.get(category, 0) + count
+            if high:
+                put(db, "high_opened", get(db, "high_opened", 0) + high)
             for k, v in (changes or {}).items():
                 if k == "workloads":
                     store_workloads(db, now, v)
+                elif k == "field" and "start" in v:
+                    through = db.execute("SELECT coalesce(max(id),0) FROM incident").fetchone()[0]
+                    put(db, k, dict(v, through=through, through_high=get(db, "high_opened", 0)))
                 else:
                     put(db, k, v)
             if notice and self.channels:

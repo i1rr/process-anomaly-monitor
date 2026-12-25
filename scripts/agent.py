@@ -22,7 +22,7 @@ from reports import describe, inspect, render, stamp, trends
 from runtime import run
 from reviews import annotate, decide, history
 
-VERSION = "1.0.0-rc.6"
+VERSION = "1.0.0-rc.7"
 PLATFORM = "windows" if os.name == "nt" else "linux"
 SOURCE = "local:" + socket.gethostname()
 
@@ -223,6 +223,7 @@ def main():
         print(encode(export(args.state, args.after)))
         return 0
     if args.action == "run":
+        args.version = VERSION
         private_dir(args.state, create=True)
         return run(args, *active(args.state))
     return read_report(args)

@@ -13,6 +13,7 @@ from detector import Detector, HIGH, image, reasons_for, short_label
 from ledger import Ledger, get, identity, MAX_BATCH, single_writer
 from monitor import command, snapshots
 from os_events import EventSource
+from qualification import Trial
 from reports import publish
 from reviews import bind, digest, sample_workloads
 from routes import Delivery, config
@@ -110,6 +111,7 @@ class Service:
         self.feed_failed = False
         self.feed_gap = 0
         self.progress = get(ledger.db, "health", {}).get("progress", 0)
+        self.trial = Trial(getattr(args, "version", "unknown"), args.interval)
         self.report_failed = False
         self.pending, self.recent = {}, set()
         self.health = {"running": True, "interval": args.interval, "mode": mode,
@@ -241,6 +243,10 @@ class Service:
         self.episodes = current
         revision = get(self.log.db, "review_revision", 0)
         ready = complete and bool(self.detector.base["samples"])
+        breaks = self.trial.breaks
+        self.trial.sample(self.log.db, now, tick, rows, ready, warnings)
+        if self.trial.breaks != breaks:
+            self.next_health = 0
         live_cpu = sorted(e["episode"] for e in events if e.get("eligible") == "session")
         if (revision != self.health.get("review_revision") or ready != self.health.get("review_ready")
                 or live_cpu != self.health.get("live_cpu")):
@@ -260,6 +266,7 @@ class Service:
                                tcp_listeners=len(frame["tcp_listeners"]) if "tcp_listeners" in frame else None,
                                progress=self.progress, warnings=warnings, running=True)
             update["health"] = self.health
+            update["field"] = self.trial.snapshot()
             self.next_health = tick + 60
             self.next_report = 0
         # Store the first occurrence immediately. Fold recurring observations into minute totals.

@@ -6,6 +6,7 @@ import time
 import unicodedata
 
 from ledger import atomic_write, entries, get
+from qualification import field_summary
 from reviews import ACTIONS, annotate, intact
 
 CHECKS = {
@@ -74,9 +75,10 @@ def trends(db, now=None):
                        decisions={k: count for k, count in db.execute("""SELECT action,count(*) FROM decision
                            WHERE stamp>? AND stamp<=? GROUP BY action""", (start, end)) if k in ACTIONS})
         days.append(day)
+    trustworthy = enabled and intact(db)
     return dict(running=status.get("running") is True, checkpoint_age_s=int(status["age"]),
                 health_warnings=len(status["warnings"]), evicted=int(status["expired_by_size"]),
-                decisions_intact=enabled and intact(db), days=days)
+                decisions_intact=trustworthy, days=days, field=field_summary(db, status, trustworthy))
 
 
 def safe(value):
