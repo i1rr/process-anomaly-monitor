@@ -75,6 +75,8 @@ To pause, create an empty `state\pause` file and wait for the task to stop. Remo
 
 ## Combined report and daily checks
 
+In **Process Review**, search for a host, program, parent program, signal or incident number. The Alike column counts similar items within the loaded history. Choose **Show related** to narrow the list. Review each item individually because accounts, executable identities and network evidence can differ even within a group.
+
 The Windows agent updates `state\report.html` on its own. The reader generates `reports\index.html` and `reports\summary.json` on demand. The summary contains program basenames, reasons and counts. Treat both files as private. Report times use the PC's local time. A host that cannot be reached gets an unavailable card. One unreachable host does not block the other report. The reader returns 0 for a completed refresh, 3 for partial availability and 1 for an unhandled failure. Inspect health flags even after a successful refresh.
 
 Use the same pythonw executable and working directory for these optional actions. Print their argument strings in PowerShell.

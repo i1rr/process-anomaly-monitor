@@ -165,6 +165,21 @@ class Cases(unittest.TestCase):
                                                        "/usr/local/bin/process-monitor", "decision"])
         child.stdin.write.assert_called_once_with(b'{"reason":"user text"}')
 
+    def test_related_items_are_navigation_only(self):
+        event = dict(observation(2), image="/private/canary\x1b[6n\u202e", account="different")
+        self.log.record([event], now=self.now)
+        self.box.sources["Linux"] = (lambda: inbox.list_local(self.folder), None)
+        items = review_window.respond(self.box, {"op": "refresh"})["items"]
+        self.assertEqual(len(items), 4)
+        self.assertTrue(all(i["related"] == 2 for i in items))
+        self.assertEqual(len({i["family"] for i in items}), 2)
+        self.assertTrue(all("details" not in i for i in items))
+        with self.assertRaises(KeyError):
+            self.box.handle(dict(op="decide", action="expected", key=items[0]["family"], reason="test"))
+        self.box.handle(dict(op="decide", key="Windows/1", action="expected", reason="test"))
+        current = inbox.list_local(self.folder)["incidents"]
+        self.assertEqual({i["id"]: i["review"]["status"] for i in current}, {1: "expected", 2: "open"})
+
 
 if __name__ == "__main__":
     unittest.main()

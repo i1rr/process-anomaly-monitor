@@ -1,5 +1,6 @@
 """Native private review window. Decisions use the selected agent and a fixed SSH operation."""
 import os
+from collections import Counter
 from pathlib import Path
 import queue
 import subprocess
@@ -10,7 +11,7 @@ from inbox import Inbox, list_local
 from ledger import decode, encode, read_private
 from monitor import command, read_frames, receive_frames
 from review_hosts import ROOT, load_report
-from reviews import decide
+from reviews import decide, digest
 
 
 def remote_decision(alias, request):
@@ -54,7 +55,20 @@ def respond(box, req):
         return {"details": box.items[req["key"]][3]["details"]}
     result = box.handle(req)
     if req["op"] == "refresh":
-        result["items"] = [{k: v for k, v in item.items() if k != "details"} for item in result["items"]]
+        # Navigation only. The decision interface still resolves one host and one ID.
+        rows = []
+        for item in result["items"]:
+            event = box.items[item["key"]][2]["evidence"]
+            family = digest([item["host"], item["level"], item["status"], event.get("parent"),
+                             event.get("image"), event.get("reasons"), event.get("source"),
+                             event.get("listener"), event.get("event")])
+            parent = (event.get("parent") or "").replace("\\", "/").split("/")[-1]
+            rows.append(dict({k: v for k, v in item.items() if k != "details"},
+                             family=family, parent=encode(parent[:96])[1:-1]))
+        counts = Counter(row["family"] for row in rows)
+        for row in rows:
+            row["related"] = counts[row["family"]]
+        result["items"] = rows
     return result
 
 

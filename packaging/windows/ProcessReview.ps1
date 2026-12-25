@@ -34,8 +34,12 @@ $form.BackColor = [Drawing.Color]::FromArgb(242, 246, 248)
 $form.StartPosition = 'CenterScreen'
 $form.ClientSize = [Drawing.Size]::new(1150, 720)
 $form.MinimumSize = [Drawing.Size]::new(1020, 630)
-$heading = New-ReviewControl Label $form 20 16 620 39 'Review activity' 'Top,Left,Right'
+$heading = New-ReviewControl Label $form 20 16 330 39 'Review activity' 'Top,Left'
 $heading.Font = [Drawing.Font]::new('Segoe UI Semibold', 17)
+$findLabel = New-ReviewControl Label $form 356 22 62 25 'Search' 'Top,Left'
+$search = New-ReviewControl TextBox $form 420 19 226 30 '' 'Top,Left,Right'
+$search.MaxLength = 96
+$script:family = ''
 $refresh = New-ReviewControl Button $form 1008 16 122 34 'Refresh' 'Top,Right'
 $history = New-ReviewControl Button $form 864 16 136 34 'History' 'Top,Right'
 $filter = New-ReviewControl ComboBox $form 658 19 196 32 '' 'Top,Right'
@@ -50,7 +54,7 @@ $list.MultiSelect = $false
 $list.FullRowSelect = $true
 $list.HideSelection = $false
 $list.HeaderStyle = 'Nonclickable'
-foreach ($column in @(@('Host',75), @('ID',54), @('Priority',88), @('Program',170), @('Review',119))) {
+foreach ($column in @(@('Host',74), @('ID',53), @('Priority',82), @('Program',141), @('Review',101), @('Alike',54))) {
     [void]$list.Columns.Add($column[0], $column[1])
 }
 $detail = New-ReviewControl TextBox $form 570 113 560 435 '' 'Top,Bottom,Left,Right'
@@ -66,6 +70,8 @@ $note.MaxLength = 160
 $footer = New-ReviewControl Label $form 570 582 560 32 '' 'Bottom,Left,Right'
 $footer.ForeColor = [Drawing.Color]::FromArgb(17, 102, 94)
 $bar = New-ReviewControl FlowLayoutPanel $form 16 622 1118 86 '' 'Bottom,Left,Right'
+$related = New-ReviewControl Button $bar 0 0 150 35 'Show related' 'Left,Top'
+$related.Enabled = $false
 $labels = [ordered]@{expected='Expected this time';investigate='Investigate';defer='Later (1 hour)';
                       remember='Remember for 7 days';session='CPU for 1 hour';undo='Undo review';
                       revoke='Revoke rule';ai='Ask AI'}
@@ -86,12 +92,18 @@ function Set-ReviewSelection {
     $script:selected = $null
     $note.Clear()
     $detail.Clear()
+    $related.Enabled = [bool]$script:family
+    $related.Text = if ($script:family) { 'Back to list' } else { 'Show related' }
     foreach ($b in $buttons.Values) { $b.Visible = $false }
     if ($list.SelectedItems.Count -ne 1) { return }
     $item = $list.SelectedItems[0].Tag
     $detail.Text = (Invoke-ReviewRequest @{op='detail';key=$item.key}).details
     $detail.SelectionStart = 0
     $script:selected = $item
+    if (!$script:family -and $item.related -gt 1) {
+        $related.Text = 'Show related (' + $item.related + ')'
+        $related.Enabled = $true
+    }
     foreach ($action in $item.actions) { $buttons[$action].Visible = $true }
     $buttons.ai.Visible = $script:page.ai
 }
@@ -101,14 +113,20 @@ function Show-ReviewRows {
     try {
         $list.Items.Clear()
         Set-ReviewSelection
+        $query = $search.Text.Trim()
         foreach ($item in $script:page.items) {
+            if ($script:family -and $script:family -ne $item.family) { continue }
+            if ($query) {
+                $haystack = "$($item.host) #$($item.number) $($item.level) $($item.program) $($item.parent) $($item.signals)"
+                if ($haystack.IndexOf($query,[StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
+            }
             $pending = $item.status -in 'open','investigate' -or ($item.status -eq 'monitor' -and $item.level -ne 'info')
             if ($filter.SelectedIndex -eq 0 -and !$pending) { continue }
             if ($filter.SelectedIndex -eq 1 -and !$item.proposal) { continue }
             if ($filter.SelectedIndex -eq 2 -and ($pending -or $item.status -eq 'monitor')) { continue }
             $row = [Windows.Forms.ListViewItem]::new([string]$item.host)
             $row.Tag = $item
-            foreach ($value in $item.number,$item.level,$item.program,$item.status) {
+            foreach ($value in $item.number,$item.level,$item.program,$item.status,$item.related) {
                 [void]$row.SubItems.Add([string]$value)
             }
             if ($item.level -eq 'high') { $row.ForeColor = [Drawing.Color]::Firebrick }
@@ -116,7 +134,8 @@ function Show-ReviewRows {
             [void]$list.Items.Add($row)
         }
         $heading.Text = 'Review activity  /  ' + $list.Items.Count
-        $detail.Text = 'Select an item to review its evidence. Changes apply only to the selected host.'
+        $detail.Text = 'Search by host, program, parent, signal or #ID. Alike counts rows with the same host, program, parent, signals and review state. Inspect each separately. Accounts, files and destinations can differ.'
+        if ($script:family) { $detail.Text = 'Related activity. Select one occurrence to inspect its evidence. Each decision applies separately.' }
         if (!$list.Items.Count) { $detail.Text = 'No items in this view. Check host coverage above or change the filter.' }
     } finally { $list.EndUpdate() }
 }
@@ -126,6 +145,7 @@ function Update-ReviewInbox {
     $script:selected = $null
     $bar.Enabled = $false
     try {
+        $script:family = ''
         $script:page = Invoke-ReviewRequest @{op='refresh'}
         $health.Text = $script:page.messages -join [Environment]::NewLine
         Show-ReviewRows
@@ -166,7 +186,18 @@ function Invoke-ReviewChoice($Action) {
         $footer.Text = 'No confirmation. Refresh before retrying.'
     } finally { $form.UseWaitCursor = $false }
 }
-$filter.Add_SelectedIndexChanged({ Show-ReviewRows })
+$filter.Add_SelectedIndexChanged({ $script:family = ''; Show-ReviewRows })
+$searchTimer = [Windows.Forms.Timer]::new()
+$searchTimer.Interval = 220
+$searchTimer.Add_Tick({ $searchTimer.Stop(); $script:family = ''; Show-ReviewRows })
+$search.Add_TextChanged({ $searchTimer.Stop(); $searchTimer.Start() })
+$related.Add_Click({
+    $next = if ($script:family) { '' } else { $script:selected.family }
+    $search.Clear()
+    $searchTimer.Stop()
+    $script:family = $next
+    Show-ReviewRows
+})
 $list.Add_SelectedIndexChanged({ Set-ReviewSelection })
 $refresh.Add_Click({ $footer.Text = ''; Update-ReviewInbox })
 $history.Add_Click({
@@ -183,8 +214,13 @@ if ($SelfTest) {
     $list.Items[0].Selected = $true
     Set-ReviewSelection
     if (!$detail.Text.Contains('Local evidence')) { throw 'Missing detail view' }
+    $search.Text = '#' + $script:selected.number
+    $searchTimer.Stop()
+    Show-ReviewRows
+    if (!$list.Items.Count) { throw 'Missing search results' }
 } else {
     $form.Add_Shown({ Update-ReviewInbox })
     [void]$form.ShowDialog()
 }
+$searchTimer.Dispose()
 $form.Dispose()
