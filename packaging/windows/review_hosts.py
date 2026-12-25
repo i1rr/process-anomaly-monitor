@@ -1,0 +1,198 @@
+"""Refresh a private local 24-hour report from a Windows agent and optional Linux system agent."""
+from collections import Counter
+from datetime import datetime
+import html
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+import unicodedata
+
+ROOT = Path(__file__).resolve().parent
+RUNTIME = ROOT / "runtime"
+PYTHON = RUNTIME / "python/python.exe"
+LEVELS = ("high", "suspicious", "review", "info")
+LIMIT = 1000
+
+
+def safe(value):
+    text = "".join(c if not unicodedata.category(c).startswith("C") else " " for c in str(value))
+    return html.escape(text[:512])
+
+
+def stamp(when):
+    return datetime.fromtimestamp(when).astimezone().strftime("%d %b, %H:%M %Z")
+
+
+def basename(path):
+    return (path or "").replace("\\", "/").rsplit("/", 1)[-1][:96]
+
+
+def load_report(alias=None):
+    from monitor import command, snapshots
+
+    if alias is None:
+        cmd = [str(PYTHON), "-I", "-B", str(RUNTIME / "scripts/agent.py"),
+               "report", "--state", str(ROOT / "state")]
+    else:
+        if not isinstance(alias, str) or not alias:
+            raise ValueError("invalid alias")
+        # Reuse the agent's strict alias, host-key and forwarding checks. No
+        # process-supplied text, local paths or credentials enter the command.
+        cmd = command("/usr/bin/sudo", alias, 1)[:-2]
+        cmd[0] = str(Path(os.environ["SystemRoot"]) / "System32/OpenSSH/ssh.exe")
+        cmd += ["-n", "-u", "process-monitor", "/usr/local/bin/process-monitor", "report"]
+    with snapshots(cmd + ["--format", "json", "--limit", str(LIMIT)], 20) as pages:
+        return next(pages)
+
+
+def summarize(report, now):
+    health, rows = report["health"], report["incidents"]
+    if not isinstance(rows, list) or len(rows) > LIMIT or type(health["running"]) is not bool:
+        raise ValueError("invalid report")
+    if not isinstance(health["warnings"], list) or not all(isinstance(s, str) for s in health["warnings"]):
+        raise ValueError("invalid health")
+    age = now - health.get("time", 0)
+    warnings = list(health["warnings"])
+    if age < -60 or abs(health["report_time"] - now) > 120:
+        warnings.append("Clock difference")
+    if age > 120 and "Stale progress" not in warnings:
+        warnings.append("Stale progress")
+    if not health["running"] and "Stopped" not in warnings:
+        warnings.append("Stopped")
+    if len(rows) == LIMIT and min(r["last"] for r in rows) >= now - 86400:
+        warnings.append("At least 1,000 active incidents. Review the journal for the full window.")
+    active, counts, flagged = [], Counter(), []
+    for row in rows:
+        if row["last"] < now - 86400:
+            continue
+        if row["severity"] not in LEVELS:
+            raise ValueError("invalid priority")
+        evidence = row["evidence"]
+        reasons = evidence.get("reasons") or [row["event"]]
+        if not isinstance(reasons, list) or not all(isinstance(r, str) for r in reasons):
+            raise ValueError("invalid finding")
+        item = {"id": int(row["id"]), "level": row["severity"], "last": int(row["last"]),
+                "first": int(row["first"]), "program": basename(evidence.get("image")),
+                "parent": basename(evidence.get("parent")), "reasons": [r[:60] for r in reasons[:12]]}
+        counts[row["severity"]] += 1
+        if row["severity"] in ("high", "suspicious"):
+            flagged.append(item)
+        active.append((item, evidence))
+    order = lambda item: (LEVELS.index(item["level"]), -item["last"])
+    flagged.sort(key=order)
+    active.sort(key=lambda pair: order(pair[0]))
+    summary = {k: health.get(k) for k in ("running", "time", "progress", "visible", "limited", "pending",
+                                          "network_visible", "file_identity_visible", "io_visible")}
+    summary.update(warnings=warnings, counts=dict(counts), flags=flagged[:50],
+                   more_flags=max(0, len(flagged) - 50))
+    return summary, active
+
+
+STYLE = """
+*{box-sizing:border-box}body{margin:0;background:#f3f6f7;color:#172d3a;font:15px/1.5 system-ui,sans-serif}
+main{max-width:1120px;margin:auto;padding:38px 24px}header,p{color:#496371}header{font-weight:650}
+h1{margin:6px 0;font-size:32px;letter-spacing:-.04em}h2{margin:0;font-size:21px}
+section{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;margin:22px 0}
+article,aside{background:white;border:1px solid #d8e2e5;border-radius:13px;padding:20px;overflow-wrap:anywhere}
+strong{color:#0c7469}.warn{color:#93430f}.high{color:#9e2530}.suspicious{color:#984a0d}
+.row{display:flex;justify-content:space-between;align-items:baseline;gap:10px;flex-wrap:wrap}
+.stats{display:flex;gap:22px;margin:14px 0;flex-wrap:wrap}.stats span{font-size:13px}
+.stats b{display:block;font-size:24px}small{color:#516978}summary{cursor:pointer;padding:9px 0}
+details{border-top:1px solid #dde6e9}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;background:#f3f6f7;padding:10px}
+em{font-size:12px;font-style:normal;font-weight:650;text-transform:uppercase;margin-right:8px}
+@media(max-width:760px){section{grid-template-columns:1fr}main{padding:16px}h1{font-size:26px}}
+"""
+
+
+def card(name, summary, rows):
+    if "error" in summary:
+        return f'<article><h2>{name}</h2><p class="warn">Unavailable · {safe(summary["error"])}</p></article>'
+    state = "Stopped" if not summary["running"] else "Needs review" if summary["warnings"] else "Running"
+    style = "warn" if state != "Running" else ""
+    out = [f'<article><div class="row"><h2>{name}</h2><strong class="{style}">{state}</strong></div>',
+           f'<small>Checkpoint {stamp(summary["time"])}</small>', '<div class="stats">']
+    for key in LEVELS[:3]:
+        out.append(f'<span class="{key}"><b>{summary["counts"].get(key, 0)}</b>{key.title()}</span>')
+    visible, limited = int(summary["visible"]), int(summary["limited"])
+    out.append(f'</div><div>{visible} visible · {visible-limited} readable paths</div>')
+    out.append(f'<small>File IDs {safe(summary["file_identity_visible"])} · '
+               f'Socket owners {safe(summary["network_visible"])} · I/O {safe(summary["io_visible"])}</small>')
+    if summary["warnings"]:
+        out.append('<p class="warn">' + ' · '.join(map(safe, summary["warnings"])) + '</p>')
+    if not rows:
+        out.append('<p>No recent incidents in the available history.</p>')
+    for item, evidence in rows:
+        level = item["level"]
+        title = item["program"] or evidence.get("listener") or "Monitor"
+        reasons = ", ".join(r.replace("_", " ") for r in item["reasons"])
+        out.append(f'<details><summary><em class="{level}">{level}</em><b>{safe(title)}</b>'
+                   f'<br>{safe(reasons)}<br><small>#{item["id"]} · Last seen {stamp(item["last"])}</small>'
+                   f'</summary><pre>{safe_json(evidence)}</pre></details>')
+    out.append("</article>")
+    return "".join(out)
+
+
+def safe_json(evidence):
+    return html.escape(json.dumps(evidence, indent=2, sort_keys=True, ensure_ascii=True))
+
+
+def generate(sources, now):
+    result = {"generated": now, "hosts": {}}
+    cards = []
+    for name, fetch in sources:
+        try:
+            summary, rows = summarize(fetch(), now)
+            body = card(name, summary, rows)
+        except (OSError, EOFError, RuntimeError, ValueError, TypeError, KeyError, AttributeError,
+                OverflowError, StopIteration, subprocess.SubprocessError):
+            summary = {"error": "Check the local agent and state." if name == "Windows" else
+                       "Check SSH connectivity, host trust and the Linux agent."}
+            body = card(name, summary, [])
+        result["hosts"][name] = summary
+        cards.append(body)
+    page = ('<!doctype html><html lang="en"><head><meta charset="utf-8">'
+            '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; '
+            'style-src \'unsafe-inline\'; base-uri \'none\'; form-action \'none\'">'
+            '<meta name="viewport" content="width=device-width,initial-scale=1">'
+            '<title>Process Anomaly Monitor · Daily review</title><style>' + STYLE +
+            '</style></head><body><main><header>PROCESS ANOMALY MONITOR</header>'
+            '<h1>Last 24 hours</h1><div>Generated ' + stamp(now) + '</div>'
+            '<p>Counts are distinct incidents active during this window. Expand an item for evidence. '
+            'Check unfamiliar activity against the workload at that time.</p><section>' + "".join(cards) +
+            '</section><aside>Private snapshot. Run the report shortcut again to refresh both machines. '
+            'Times use this PC’s time zone. Missing permissions can hide activity.</aside></main></body></html>')
+    return result, page.encode("utf-8")
+
+
+def main():
+    sys.path.insert(0, str(RUNTIME / "scripts"))
+    from ledger import atomic_write, read_private, single_writer
+    config = json.loads(read_private(ROOT / "review.json", 2048))
+    sources = [("Windows", load_report)]
+    if config.get("ssh"):
+        sources.append(("Linux", lambda: load_report(config["ssh"])))
+    folder = ROOT / "reports"
+    with single_writer(folder):
+        result, page = generate(sources, int(time.time()))
+        atomic_write(folder / "index.html", page)
+        atomic_write(folder / "summary.json", json.dumps(result, ensure_ascii=True).encode("ascii"))
+    if sys.stdout is not None:
+        print(json.dumps(result, ensure_ascii=True))
+    return 3 if any("error" in s for s in result["hosts"].values()) else 0
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] in (["--open"], ["--refresh"]):
+        # Open only freshly generated HTML. A failed host still gets its own card.
+        rc = subprocess.run([str(PYTHON), "-I", "-B", str(Path(__file__).resolve())],
+                            cwd=ROOT, creationflags=subprocess.CREATE_NO_WINDOW,
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL).returncode
+        if sys.argv[1] == "--open" and rc in (0, 3) and (ROOT / "reports/index.html").is_file():
+            os.startfile(ROOT / "reports/index.html")
+        sys.exit(rc)
+    else:
+        sys.exit(main())
