@@ -79,11 +79,8 @@ def package(build, output, archive):
     name = f"{NATIVE}-{version}-{label}-{arch}"
     paths = ["LICENSE", "README.md", "SECURITY.md", "VERSION", "ROADMAP.md",
              "docs/architecture-proposal.md", "docs/detection.md", "docs/event-sources.md",
-             "docs/linux.md"]
-    for extra in ("CHANGELOG.md", "docs/operations.md", "docs/windows.md", "docs/testing.md",
-                  "docs/threat-model.md", "docs/release.md", "docs/failure-modes.md"):
-        if (ROOT / extra).is_file():
-            paths.append(extra)
+             "docs/linux.md", "CHANGELOG.md", "docs/operations.md", "docs/windows.md",
+             "docs/testing.md", "docs/threat-model.md", "docs/release.md", "docs/failure-modes.md"]
     paths.extend("scripts/" + s + ".py" for s in SCRIPTS)
     if not windows:
         paths.extend(["packaging/linux/install.sh", "packaging/linux/" + NATIVE + ".service",
@@ -131,6 +128,23 @@ def package(build, output, archive):
     output.mkdir(parents=True, exist_ok=True)
     path = output / (name + (".zip" if windows else ".tar.gz"))
     write_archive(files, path, windows)
+    # Re-read the actual compressed members. Never publish unexpected entries,
+    # duplicate paths, links or a partially written archive.
+    if windows:
+        with zipfile.ZipFile(path) as package_zip:
+            if (package_zip.namelist() != sorted(files) or
+                    any(package_zip.read(k) != v for k, v in files.items())):
+                raise ValueError("ZIP verification failed")
+    else:
+        with tarfile.open(path, "r:gz") as package_tar:
+            if package_tar.getnames() != sorted(files):
+                raise ValueError("unexpected tar file listing")
+            for item in package_tar.getmembers():
+                if not item.isfile():
+                    raise ValueError("unexpected tar member")
+                with package_tar.extractfile(item) as member:
+                    if member.read() != files[item.name]:
+                        raise ValueError("tar verification failed")
     line = f"{digest(path.read_bytes())}  {path.name}\n"
     path.with_name(path.name + ".sha256").write_bytes(line.encode("ascii"))
     print(versions)
