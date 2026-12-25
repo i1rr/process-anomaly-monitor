@@ -8,6 +8,8 @@ on:
       - 'include/**'
       - 'scripts/**'
       - 'tests/**'
+      - 'packaging/**'
+      - 'VERSION'
       - 'CMakeLists.txt'
       - '.github/workflows/test.yml'
       - '.github/setup-cmake.ps1'
@@ -70,6 +72,12 @@ jobs:
           mkdir "$RUNNER_TEMP/ssh-fixture"
           (cd "$RUNNER_TEMP/ssh-fixture" && apt-get download openssh-server && dpkg-deb -x openssh-server_*.deb .)
           python tests/test_transport.py build/process-anomaly-monitor "$RUNNER_TEMP/ssh-fixture"
+      - name: Check Linux install, upgrade, rollback and removal in a temporary home
+        if: runner.os == 'Linux' && matrix.config == 'Release'
+        run: sh tests/test_linux_install.sh build/process-anomaly-monitor
+      - name: Measure synthetic load, queue recovery and burst accounting
+        if: matrix.config == 'Release'
+        run: python tests/benchmark.py --ci
 
   gcc:
     name: GCC 16.2 / native checks
