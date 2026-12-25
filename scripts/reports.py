@@ -34,6 +34,8 @@ def inspect(db, now=None):
     elif age < -5 or age > max(120, state.get("interval", 5) * 3 + 60):
         issues.append("Stale progress")
     pending, oldest = db.execute("SELECT count(*),min(created) FROM pending").fetchone()
+    totals = dict(db.execute("SELECT severity,count(*) FROM incident WHERE last>=? GROUP BY severity",
+                             (now-86400,)))
     if pending and oldest < now - 300:
         issues.append("Overdue deliveries")
     missed = get(db, "undeliverable", 0)
@@ -43,7 +45,7 @@ def inspect(db, now=None):
         if get(db, "failure." + name):
             issues.append(name + " unavailable")
     public = {k: v for k, v in state.items() if k not in ("live_cpu", "review_session", "review_policy")}
-    return {**public, "warnings": issues, "age": age, "pending": pending,
+    return {**public, "warnings": issues, "age": age, "pending": pending, "observed_24h": totals,
             "oldest_pending": oldest, "unqueued": missed, "report_time": now,
             "expired_by_size": get(db, "expired_by_size", 0)}
 
@@ -112,8 +114,7 @@ def render(db, limit=100, minimum="info", now=None):
                      " · ".join(map(safe, s["warnings"])) + '</aside>')
     else:
         lines.append('<aside>Monitoring was active at report time.</aside>')
-    urgent = db.execute("SELECT count(*) FROM incident WHERE severity='high' AND last>=?",
-                        (s["report_time"] - 86400,)).fetchone()[0]
+    urgent = s["observed_24h"].get("high", 0)
     lines.append('<section>')
     for title, number in (("Visible", s.get("visible", 0)), ("Limited paths", s.get("limited", 0)),
                           ("Skipped", s.get("skipped", 0)), ("High · 24 h", urgent),
@@ -133,7 +134,8 @@ def render(db, limit=100, minimum="info", now=None):
                  safe(json.dumps(s, indent=2, sort_keys=True)) + '</pre></details>')
     lines.append('<h2>Recent incidents</h2>')
     count = 0
-    for row in annotate(db, list(entries(db, limit, minimum)), s["report_time"]):
+    recent = entries(db, limit, minimum, priority_since=s["report_time"] - 86400)
+    for row in annotate(db, list(recent), s["report_time"]):
         count += 1
         e = row["evidence"]
         title, check = describe(row)
@@ -149,7 +151,7 @@ def render(db, limit=100, minimum="info", now=None):
                   '<pre>' + safe(json.dumps(e, indent=2, sort_keys=True)) + '</pre></details></article>']
     if not count:
         lines.append('<article>No incidents match this filter.</article>')
-    lines.append(f'<footer>Showing up to {limit} incidents · UTC · Local snapshot at generation time. '
+    lines.append(f'<footer>Showing up to {limit} incidents, recent high and suspicious first · UTC · Local snapshot at generation time. '
                  'Reload the file for updates. Limited visibility can hide activity. '
                  'Treat this report as private.</footer></main></body></html>')
     return "".join(lines).encode("utf-8")

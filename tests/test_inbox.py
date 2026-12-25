@@ -19,7 +19,7 @@ import advisor
 import inbox
 import review_window
 import review_hosts
-from ledger import Ledger, decode, encode
+from ledger import Ledger, decode, encode, entries
 from reviews import decide, history
 from test_reviews import observation
 
@@ -179,6 +179,23 @@ class Cases(unittest.TestCase):
         self.box.handle(dict(op="decide", key="Windows/1", action="expected", reason="test"))
         current = inbox.list_local(self.folder)["incidents"]
         self.assertEqual({i["id"]: i["review"]["status"] for i in current}, {1: "expected", 2: "open"})
+
+    def test_routine_burst_cannot_displace_urgent_rows(self):
+        self.log.record([dict(event="monitor_offline", severity="high")], now=self.now-80000)
+        self.log.record([dict(event="anomaly", severity="suspicious", image="listener")], now=self.now-70000)
+        self.log.record([dict(event="restart_gap", severity="high")], now=self.now-90000)
+        for batch in range(3):
+            self.log.record([dict(event="anomaly", severity="review", image=f"routine-{batch}-{i}")
+                             for i in range(400)], now=self.now)
+        data = inbox.list_local(self.folder)
+        self.assertEqual([r["id"] for r in data["incidents"][:2]], [2, 3])
+        self.assertEqual([r["id"] for r in entries(self.log.db, 3, after=0)], [1, 2, 3])
+        totals, rows = review_hosts.summarize(data, self.now)
+        self.assertEqual(len(rows), 1000)
+        self.assertEqual(totals["observed_24h"], {"review": 1201, "suspicious": 1, "high": 1})
+        self.assertEqual([r["id"] for r in totals["flags"]], [2, 3])
+        self.assertIn("1,000 of 1,203", str(totals["warnings"]))
+        self.assertIn("1201 review", review_hosts.card("Windows", totals, rows))
 
 
 if __name__ == "__main__":

@@ -88,4 +88,4 @@ Use the same pythonw executable and working directory for these optional actions
 '-I -B "' + $base + '\review_hosts.py" --refresh'
 ~~~
 
-Enable the option to run a missed daily task when possible. The reader includes up to 1,000 most recently active journal entries per machine, filtered to the past 24 hours. A repeated incident counts once while it remains active. The summary lists up to 50 flagged items per host and reports how many were left out. Check for truncation, stale checkpoints and low coverage before drawing conclusions.
+Enable the option to run a missed daily task when possible. The reader includes up to 1,000 journal entries per machine for the past day, prioritizing high and suspicious items. The full-day totals include reviewed items. The summary lists up to 50 flagged items per host and reports how many displayed flags were left out. Check for truncation, stale checkpoints and low coverage before drawing conclusions.

@@ -91,7 +91,7 @@ def list_local(root, limit=1000, number=None):
             row = db.execute("SELECT * FROM incident WHERE id=?", (number,)).fetchone()
             rows = [dict(row, event=row["kind"], evidence=decode(row["body"]))] if row else []
         else:
-            rows = list(entries(db, limit))
+            rows = list(entries(db, limit, priority_since=health["report_time"]-86400))
         return dict(health=health, incidents=annotate(db, rows, health["report_time"]), history=history(db))
 
 
@@ -120,7 +120,7 @@ class Inbox:
                 if not health["running"] or abs(time.time()-health["time"]) > 120:
                     warnings.append("Stopped or stale")
                 if len(rows) == 1000:
-                    warnings.append("Latest 1000 only")
+                    warnings.append("1,000 shown, recent high and suspicious first")
                 message = host + "  " + (quoted(" / ".join(warnings))[1:-1][:220] if warnings else "Running")
                 records = [f"{stamp(d['stamp'])} UTC  {host} #{int(d['incident'])}  "
                            f"r{int(d['rev'])}  {quoted(d['action'])}  {quoted(d['reason'])}"

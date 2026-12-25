@@ -22,7 +22,7 @@ from reports import describe, inspect, render, stamp
 from runtime import run
 from reviews import annotate, decide, history
 
-VERSION = "1.0.0-rc.4"
+VERSION = "1.0.0-rc.5"
 PLATFORM = "windows" if os.name == "nt" else "linux"
 SOURCE = "local:" + socket.gethostname()
 
@@ -107,7 +107,8 @@ def read_report(args):
             if args.format == "html":
                 page = render(db, args.limit, args.minimum)
             else:
-                data = annotate(db, list(entries(db, args.limit, args.minimum)), status["report_time"])
+                now = status["report_time"]
+                data = annotate(db, list(entries(db, args.limit, args.minimum, priority_since=now-86400)), now)
                 recent = history(db) if args.format == "json" else []
     # Never hold a SQLite read transaction while a terminal, disk or pipe is blocked.
     if args.action == "status":

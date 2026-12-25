@@ -62,8 +62,16 @@ def summarize(report, now):
         warnings.append("Stale progress")
     if not health["running"] and "Stopped" not in warnings:
         warnings.append("Stopped")
+    observed = health.get("observed_24h")
+    if observed is not None and (not isinstance(observed, dict) or not set(observed) <= set(LEVELS)
+                                 or not all(type(n) is int and 0 <= n <= 32768 for n in observed.values())):
+        raise ValueError("invalid totals")
     if len(rows) == LIMIT and min(r["last"] for r in rows) >= now - 86400:
-        warnings.append("At least 1,000 active incidents. Review the journal for the full window.")
+        if observed and sum(observed.values()) > LIMIT:
+            warnings.append(f"Showing 1,000 of {sum(observed.values()):,} incidents. "
+                            "High and suspicious first. Counts below cover shown items.")
+        elif not observed:
+            warnings.append("At least 1,000 active incidents. Review the journal for the full window.")
     active, counts, flagged = [], Counter(), []
     outstanding = Counter()
     suggested = reviewed = deferred = 0
@@ -102,7 +110,8 @@ def summarize(report, now):
     active.sort(key=lambda pair: (pair[0]["status"] not in ("open", "investigate", "monitor"), order(pair[0])))
     summary = {k: health.get(k) for k in ("running", "time", "progress", "visible", "limited", "pending",
                                           "network_visible", "file_identity_visible", "io_visible")}
-    summary.update(warnings=warnings, counts=dict(counts), outstanding=dict(outstanding),
+    summary.update(warnings=warnings, counts=dict(counts), observed_24h=observed or dict(counts),
+                   outstanding=dict(outstanding),
                    suggestions=suggested, reviewed=reviewed, deferred=deferred,
                    learning="active" if (health.get("review_ready") and health["running"]
                        and 0 <= age <= 120 and not any("integrity" in w for w in warnings)) else "limited",
@@ -140,6 +149,10 @@ def card(name, summary, rows):
     out.append(f'</div><div>{summary["reviewed"]} reviewed · {summary["deferred"]} deferred · '
                f'{summary["suggestions"]} suggestions · learning {summary["learning"]}</div>'
                f'<div>{visible} visible · {visible-limited} readable paths</div>')
+    if sum(summary["observed_24h"].values()) > len(rows):
+        totals = summary["observed_24h"]
+        out.append(f'<div>Full day including reviewed items · {totals.get("high", 0)} high · '
+                   f'{totals.get("suspicious", 0)} suspicious · {totals.get("review", 0)} review</div>')
     out.append(f'<small>File IDs {safe(summary["file_identity_visible"])} · '
                f'Socket owners {safe(summary["network_visible"])} · I/O {safe(summary["io_visible"])}</small>')
     if summary["warnings"]:

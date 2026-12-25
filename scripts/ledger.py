@@ -212,13 +212,20 @@ def put(db, key, value):
     db.execute("INSERT OR REPLACE INTO meta VALUES (?,?)", (key, encode(value)))
 
 
-def entries(db, limit=100, minimum="info", after=None):
+def entries(db, limit=100, minimum="info", after=None, *, priority_since=None):
     levels = [k for k, n in RANK.items() if n >= RANK[minimum]]
     placeholders = ",".join("?" for _ in levels)
     condition, order = ("id>?", "id ASC") if after is not None else ("id>?", "last DESC,id DESC")
+    params = [*levels, after or 0]
+    if priority_since is not None and after is None:
+        # Apply the capacity limit only after reserving space for the day's
+        # urgent records. Cursor exports always remain in journal order.
+        order = ("CASE WHEN last < ? THEN 3 WHEN severity='high' THEN 0 "
+                 "WHEN severity='suspicious' THEN 1 ELSE 2 END, last DESC,id DESC")
+        params.append(priority_since)
     sql = (f"SELECT * FROM incident WHERE severity IN ({placeholders}) AND {condition} "
            f"ORDER BY {order} LIMIT ?")
-    for row in db.execute(sql, (*levels, after or 0, limit)):
+    for row in db.execute(sql, (*params, limit)):
         yield {"id": row["id"], "first": row["first"], "last": row["last"], "hits": row["hits"],
                "severity": row["severity"], "event": row["kind"], "evidence": decode(row["body"])}
 

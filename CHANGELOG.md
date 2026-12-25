@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.0-rc.5 · December 2026
+
+- Prioritize the last day's high and suspicious incidents before limiting report or inbox size. Show full-day journal totals when the combined report reaches its display limit. Keep independent observer exports in cursor order.
+
 ## 1.0.0-rc.4 · December 2026
 
 - Added manual occurrence review, expiring workload decisions, revocation and history to the Windows personal installation and cross-platform CLI.

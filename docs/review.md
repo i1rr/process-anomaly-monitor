@@ -10,7 +10,7 @@ sudo -u process-monitor /usr/local/bin/process-monitor inbox --id 42
 sudo -u process-monitor /usr/local/bin/process-monitor inbox --history
 ~~~
 
-For a per-user installation run `process-monitor inbox` directly. The foreground CLI on either platform accepts `scripts/agent.py inbox --state PATH` with the isolated Python runtime. The interactive list prints up to 40 items. The Windows inbox reads the latest 1,000 per host. The static combined report covers the last day within that limit. Counts refer to incident groups. Observations include repeated samples of one process.
+For a per-user installation run `process-monitor inbox` directly. The foreground CLI on either platform accepts `scripts/agent.py inbox --state PATH` with the isolated Python runtime. The interactive list prints up to 40 items. The Windows inbox reads up to 1,000 per host. The static combined report covers the last day within that limit. Both prioritize the last day's high and suspicious items before routine activity. The report shows full-day totals if details are truncated. Counts refer to incident groups. Observations include repeated samples of one process.
 
 ## Decisions
 
