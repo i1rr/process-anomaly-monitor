@@ -29,4 +29,10 @@ if(BUILD_TESTING)
     add_test(NAME snapshots COMMAND snapshot_tests)
     add_test(NAME live_collector COMMAND process-anomaly-monitor --once)
     set_tests_properties(live_collector PROPERTIES PASS_REGULAR_EXPRESSION "\"processes\":\\[\\{")
+
+    find_package(Python3 3.10 COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME detector COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_detector.py")
+    endif()
 endif()
