@@ -301,7 +301,11 @@ def activate(target, selected, replaced):
         atomic(path, data=data)
     atomic(command, target=wrapper)
     service("daemon-reload")
-    service("enable", "--now", UNIT)
+    # Check activation separately. A successful enable only proves that
+    # startup links were written, not that a notify service reached READY.
+    service("enable", UNIT)
+    service("start", UNIT)
+    service("is-active", "--quiet", UNIT)
 
 
 def operate():

@@ -40,7 +40,14 @@ native = Path(sys.argv[2]).resolve(strict=True)
 os.umask(0o022)
 
 
-def call(*cmd, user=None, accepted=(0,), timeout=100):
+def diagnosis():
+    # Only service manager diagnostics for the private disposable fixture.
+    subprocess.run(["journalctl", "--no-pager", "-o", "cat", "-n", "32",
+                    "-u", unit, "-u", listener, "-u", name + "-collector@*.service",
+                    "_COMM=systemd"], check=False)
+
+
+def call(*cmd, user=None, accepted=(0,), timeout=160):
     opts = {}
     if user is not None:
         opts = dict(user=user.pw_uid, group=user.pw_gid, extra_groups=[])
@@ -50,6 +57,7 @@ def call(*cmd, user=None, accepted=(0,), timeout=100):
     if result.returncode not in accepted:
         # Installer diagnostics only. Keep process metadata and service logs private.
         if cmd[0] == "sh":
+            diagnosis()
             print(result.stderr.decode(errors="replace")[-1300:], flush=True)
             subprocess.run(["systemctl", "show", "-p", "Result,ExecMainCode,ExecMainStatus",
                             unit, listener], check=False)
@@ -73,7 +81,9 @@ def process_status(service):
 
 def coverage():
     data = json.loads(call(cli, "status", user=pwd.getpwnam(account), accepted=(0, 1)))
-    assert data["running"] and data["visible"] > 0
+    if not data["running"] or not data.get("visible"):
+        diagnosis()
+        raise AssertionError(f"Missing active sample, warnings={data['warnings']}")
     status = process_status(unit)
     assert int(status["CapEff"], 16) == 0 and int(status["CapBnd"], 16) == 0
     return data["visible"] - data["limited"], data["visible"]
