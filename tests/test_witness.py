@@ -53,6 +53,9 @@ class WitnessTests(unittest.TestCase):
         self.assertEqual(self.log.next_delivery("fixture", self.now)[0]["counts"]["remote_alert"], 1)
 
     def test_stale_oscillating_progress_and_exact_deadline(self):
+        # Subtracting floating-point timestamps can round an exact deadline down.
+        self.t = 255.0000001
+        self.w.changed = self.t
         self.receive(page(10), 0)
         for i in range(1, 6):
             self.receive(page(10 - i % 2), i * 30)

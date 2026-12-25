@@ -89,7 +89,7 @@ class Witness:
 
     def expire(self, tick, now):
         """Run between polls and while waiting for a reply from SSH."""
-        if tick - self.changed < DEADLINE:
+        if tick < self.changed + DEADLINE:
             return
         self.good = 0
         if not self.offline:
