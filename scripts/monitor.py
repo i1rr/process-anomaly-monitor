@@ -70,49 +70,84 @@ def read_frames(stream, mailbox, stopped):
 
 
 @contextmanager
-def snapshots(cmd, timeout, *, tick=None):
-    mailbox = queue.Queue(maxsize=2)
-    stopped = threading.Event()
+def collector_stream(cmd, endpoint):
+    if endpoint is not None:
+        # Use only the private, root-managed systemd socket. No command or input goes upstream.
+        path = Path(endpoint)
+        directory = path.parent.lstat()
+        info = path.lstat()
+        if (str(path) != "/run/process-anomaly-monitor/collector.sock" or
+                not stat.S_ISDIR(directory.st_mode) or directory.st_uid != 0 or
+                directory.st_mode & 0o022 or not stat.S_ISSOCK(info.st_mode) or
+                info.st_uid != os.getuid() or info.st_mode & 0o077):
+            raise ValueError("collector socket permissions invalid")
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as local:
+            local.settimeout(5)
+            local.connect(str(path))
+            local.settimeout(20)
+            with local.makefile("rb") as stream:
+                try:
+                    yield stream
+                finally:
+                    try:
+                        local.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
+        return
     # Suppress untrusted SSH banners and process output on the observer's terminal.
     env = {k: v for k, v in os.environ.items()
            if not k.startswith(("MONITOR_", "PAM_", "WATCHDOG_", "NOTIFY_SOCKET"))}
     with subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL) as child:
-        reader = threading.Thread(target=read_frames, args=(child.stdout, mailbox, stopped), daemon=True)
-        reader.start()
-
-        def receive():
-            while True:
-                deadline = time.monotonic() + timeout
-                while True:
-                    if tick and tick():
-                        return
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        raise TimeoutError("snapshot deadline missed")
-                    try:
-                        line = mailbox.get(timeout=min(remaining, 0.25) if tick else remaining)
-                        break
-                    except queue.Empty:
-                        continue
-                if line is None:
-                    raise EOFError("collector stopped or frame incomplete")
-                try:
-                    yield json.loads(line.decode("utf-8"), object_pairs_hook=unique_fields)
-                except (ValueError, RecursionError) as error:
-                    raise ValueError("invalid collector JSON") from error
-
         try:
-            yield receive()
+            yield child.stdout
         finally:
-            stopped.set()
             if child.poll() is None:
                 child.terminate()
                 try:
                     child.wait(timeout=3)
                 except subprocess.TimeoutExpired:
                     child.kill()
+
+
+@contextmanager
+def snapshots(cmd, timeout, *, tick=None, endpoint=None):
+    mailbox = queue.Queue(maxsize=2)
+    stopped = threading.Event()
+    reader = None
+    try:
+        with collector_stream(cmd, endpoint) as stream:
+            reader = threading.Thread(target=read_frames, args=(stream, mailbox, stopped), daemon=True)
+            reader.start()
+            try:
+                yield receive_frames(mailbox, timeout, tick)
+            finally:
+                stopped.set()
+    finally:
+        if reader is not None and reader.ident is not None:
             reader.join(timeout=2)
+
+
+def receive_frames(mailbox, timeout, tick):
+    while True:
+        deadline = time.monotonic() + timeout
+        while True:
+            if tick and tick():
+                return
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("snapshot deadline missed")
+            try:
+                line = mailbox.get(timeout=min(remaining, 0.25) if tick else remaining)
+                break
+            except queue.Empty:
+                continue
+        if line is None:
+            raise EOFError("collector stopped or frame incomplete")
+        try:
+            yield json.loads(line.decode("utf-8"), object_pairs_hook=unique_fields)
+        except (ValueError, RecursionError) as error:
+            raise ValueError("invalid collector JSON") from error
 
 
 def private_file(path):

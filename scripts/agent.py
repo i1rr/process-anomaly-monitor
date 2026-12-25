@@ -58,7 +58,7 @@ def candidate(args):
             if target.exists():
                 raise ValueError("candidate exists, review or archive it first")
             with snapshots(command(str(args.collector.absolute()), None, args.interval),
-                           max(15, 3 * args.interval)) as stream:
+                           max(15, 3 * args.interval), endpoint=args.socket) as stream:
                 learn(stream, SOURCE, args.samples, target, lambda _: None)
         print("Candidate saved. Run review before approval.")
         return
@@ -140,6 +140,8 @@ def parser():
         sub = commands.add_parser(name, help=desc)
         sub.add_argument("--state", type=Path, default=Path.home() / ".process-anomaly-monitor")
         if name in ("run", "learn"):
+            sub.add_argument("--socket", choices=("/run/process-anomaly-monitor/collector.sock",),
+                             help="Use the separately installed Linux system sampler")
             sub.add_argument("--collector", type=Path, default=root / binary)
             sub.add_argument("--interval", type=int, default=5, metavar="SECONDS")
         if name == "run":
@@ -169,6 +171,8 @@ def main():
         os.umask(0o077)
     p = parser()
     args = p.parse_args()
+    if getattr(args, "socket", None) and (args.interval != 5 or sys.platform != "linux"):
+        p.error("system sampler requires Linux and the default 5 s interval")
     if not 1 <= getattr(args, "interval", 1) <= 15:
         p.error("choose a sample interval between 1 and 15 seconds")
     if not 4 <= getattr(args, "samples", 4) <= 4_000_000:

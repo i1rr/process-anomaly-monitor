@@ -243,7 +243,8 @@ class Service:
         self.record(events, int(time.time()))
         while not self.supervisor.stopping():
             try:
-                with snapshots(cmd, max(15, 3*self.args.interval), tick=self.tick) as stream:
+                with snapshots(cmd, max(15, 3*self.args.interval), tick=self.tick,
+                               endpoint=self.args.socket) as stream:
                     for frame in stream:
                         self.accept(frame)
                         delay = 1
