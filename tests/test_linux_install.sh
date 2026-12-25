@@ -44,15 +44,15 @@ with tempfile.TemporaryDirectory(prefix="monitor-install-") as scratch:
     invalid = subprocess.run(["/bin/sh", install, "--user", "--system-scope", "--no-start"],
                              env=env, cwd=base, capture_output=True, timeout=15)
     assert invalid.returncode != 0 and not root.exists()
-    command.write_text("unrelated")
-    manage("install", False)
-    assert command.read_text() == "unrelated"
-    command.unlink()
     # Model a trusted parent with a permissive inherited default ACL.
     if shutil.which("setfacl"):
         subtree = home / ".local/lib"
         subtree.mkdir()
         subprocess.run(["setfacl", "-m", "d:u::rwx,d:g::rwx,d:o::rx", subtree], check=True)
+    command.write_text("unrelated")
+    manage("install", False)
+    assert command.read_text() == "unrelated"
+    command.unlink()
     manage("install")
     manage("install")
     assert os.readlink(root / "current") == "releases/1.0.0-rc.1"
