@@ -1,8 +1,10 @@
 """Learn or monitor a local or SSH-connected process collector."""
 
 import argparse
+from collections import OrderedDict
 from contextlib import contextmanager
 from datetime import datetime, timezone
+import hashlib
 import json
 import logging
 from logging.handlers import RotatingFileHandler
@@ -11,15 +13,20 @@ from pathlib import Path
 import queue
 import re
 import socket
+import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
 from detector import Detector, new_baseline, validate, validate_baseline
 from notify import Ntfy, Push
 
-MAX_FRAME = 16 * 1024 * 1024
+MAX_FRAME = 8 * 1024 * 1024
+MAX_BASELINE = 32 * 1024 * 1024
+MAX_RECENT = 8192
+MAX_EVENTS = 100
 COOLDOWN = 600
 
 
@@ -31,7 +38,7 @@ def command(collector, host, interval):
         if not re.fullmatch(r"[a-zA-Z0-9_./][a-zA-Z0-9_./+-]*", collector):
             raise ValueError("use a simple remote executable path without spaces")
         return ["ssh", "-T", "-a", "-x", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
-                "-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no",
+                "-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no", "-o", "VerifyHostKeyDNS=no",
                 "-o", "ClearAllForwardings=yes", host, collector, "--interval", str(interval)]
     return [collector, "--interval", str(interval)]
 
@@ -92,13 +99,67 @@ def snapshots(cmd, timeout):
             reader.join(timeout=2)
 
 
+def private_file(path):
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise ValueError("state must be a regular file without links")
+    if os.name == "posix" and (info.st_uid != os.getuid() or info.st_mode & 0o077):
+        raise ValueError("state files must be private to the observer account (mode 600)")
+
+
+def save_baseline(path, base):
+    # Publish a complete file without ever replacing a trusted baseline.
+    payload = (json.dumps(base, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    if len(payload) > MAX_BASELINE:
+        raise ValueError("baseline exceeds capacity")
+    tmp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+    temp = Path(tmp.name)
+    try:
+        with tmp:
+            tmp.write(payload)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        if os.name == "nt":
+            # Unlike POSIX rename, Windows rename fails if the target exists.
+            temp.rename(path)
+        else:
+            os.link(temp, path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def load_baseline(path, source):
+    private_file(path)
+    with path.open("rb") as file:
+        data = file.read(MAX_BASELINE + 1)
+    if len(data) > MAX_BASELINE:
+        raise ValueError("baseline exceeds capacity")
+    base = json.loads(data.decode("utf-8"))
+    validate_baseline(base, source)
+    return base
+
+
+class EventLog(RotatingFileHandler):
+    def _open(self):
+        path = Path(self.baseFilename)
+        if path.exists() or path.is_symlink():
+            private_file(path)
+        flags = getattr(os, "O_NOFOLLOW", 0)
+        return open(path, "a", encoding="utf-8",
+                    opener=lambda name, mode: os.open(name, mode | flags, 0o600))
+
+    def handleError(self, record):
+        # Never dump the event payload or secrets through a logging traceback.
+        print("Event log write failed. Check disk space and permissions.", file=sys.stderr)
+
+
 def report(source, log_path=None):
     output = logging.getLogger("monitor")
     output.setLevel(logging.INFO)
     output.propagate = False
     output.addHandler(logging.StreamHandler(sys.stdout))
     if log_path:
-        output.addHandler(RotatingFileHandler(log_path, maxBytes=5_000_000, backupCount=3, encoding="utf-8"))
+        output.addHandler(EventLog(log_path, maxBytes=5_000_000, backupCount=3, encoding="utf-8"))
 
     def emit(event):
         timestamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -120,9 +181,7 @@ def learn(frames, source, count, path, emit):
         detector.process(next(frames))
     validate_baseline(base, source)
     # Only create a baseline after a complete, uninterrupted learning session.
-    with path.open("x", encoding="utf-8") as file:
-        json.dump(base, file, indent=2, sort_keys=True)
-        file.write("\n")
+    save_baseline(path, base)
     emit({"event": "learned", "samples": count, "profiles": len(base["profiles"]),
           "min_resolved": base["min_resolved"]})
 
@@ -131,7 +190,7 @@ class Watch:
     def __init__(self, baseline, emit):
         self.detector = Detector(baseline)
         self.emit = emit
-        self.last = {}
+        self.last = OrderedDict()
         self.health_due = 0
         self.offline = False
 
@@ -144,13 +203,24 @@ class Watch:
             self.emit({"event": "health", "visible": len(frame["processes"]), "skipped": frame["skipped"],
                        "limited": sum(not p["path"] for p in frame["processes"])})
             self.health_due = now + 60
-        self.last = {k: t for k, t in self.last.items() if now - t < COOLDOWN}
-        for event in events:
-            key = (event["event"], event.get("image"), event.get("parent"), event.get("euid"),
-                   tuple(event.get("reasons", [])))
-            if key not in self.last:
-                self.emit(event)
-                self.last[key] = now
+        while self.last and now - next(iter(self.last.values())) >= COOLDOWN:
+            self.last.popitem(last=False)
+        count = 0
+        for event in sorted(events, key=lambda e: e["severity"] != "high"):
+            identity = (event["event"], event.get("image"), event.get("parent"),
+                        event.get("euid"), event.get("reasons"))
+            key = hashlib.sha256(json.dumps(identity).encode()).digest()
+            if key in self.last:
+                continue
+            count += 1
+            if count > MAX_EVENTS:
+                continue
+            self.emit(event)
+            if len(self.last) >= MAX_RECENT:
+                self.last.popitem(last=False)
+            self.last[key] = now
+        if count > MAX_EVENTS:
+            self.emit({"event": "alert_overflow", "severity": "high", "omitted": count - MAX_EVENTS})
 
     def disconnect(self, error):
         self.detector.reset()
@@ -210,9 +280,7 @@ def main():
         with snapshots(cmd, timeout) as frames:
             learn(frames, source, args.samples or 60, path, report(source))
         return 0
-    with path.open(encoding="utf-8") as file:
-        base = json.load(file)
-    validate_baseline(base, source)
+    base = load_baseline(path, source)
     emit = report(source, str(path) + ".events.jsonl")
     if args.ntfy:
         with Push(Ntfy.from_env(), emit) as push:

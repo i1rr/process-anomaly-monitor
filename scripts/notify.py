@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 LABELS = {
+    "alert_overflow": "More process anomalies than the per-scan reporting limit",
     "unexpected_shell": "Unexpected shell launch",
     "new_root": "Program running as root for the first time",
     "temporary_image": "New executable in a temporary directory",

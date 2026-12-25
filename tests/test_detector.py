@@ -2,6 +2,7 @@ import copy
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from detector import Detector, new_baseline, validate_baseline
@@ -28,6 +29,12 @@ def learn(cpu_per_second=0):
 
 
 class DetectorTests(unittest.TestCase):
+    def test_learning_capacity_is_bounded(self):
+        detector = Detector(new_baseline("demo", "linux"), learning=True)
+        with patch("detector.MAX_PROFILES", 2):
+            with self.assertRaises(ValueError):
+                detector.process(frame(0, init, process(), process(5, "/opt/new")))
+
     def test_baseline_is_frozen_and_path_matters(self):
         base = learn()
         before = copy.deepcopy(base)

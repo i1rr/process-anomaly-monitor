@@ -4,6 +4,11 @@ import math
 
 SHELLS = {"sh", "bash", "dash", "zsh", "ksh", "fish", "cmd.exe", "powershell.exe", "pwsh", "pwsh.exe"}
 HIGH = {"deleted_image", "temporary_image", "unexpected_shell", "new_root", "sustained_cpu"}
+MAX_PROCESSES = 32768
+MAX_PROFILES = 16384
+MAX_RELATIONS = 512
+MAX_LEARNED_CHARS = 4 * 1024 * 1024
+FIELDS = {"pid", "ppid", "name", "path", "start", "cpu_us", "euid"}
 
 
 def counter(value):
@@ -11,18 +16,20 @@ def counter(value):
 
 
 def validate(frame):
-    if (not isinstance(frame, dict) or frame.get("version") != 1
+    if (not isinstance(frame, dict) or not counter(frame.get("version")) or frame["version"] != 1
             or frame.get("platform") not in ("linux", "windows")
             or not counter(frame.get("time_ms")) or not counter(frame.get("skipped"))
-            or not isinstance(frame.get("processes"), list) or not frame["processes"]):
+            or not isinstance(frame.get("processes"), list)
+            or not 1 <= len(frame["processes"]) <= MAX_PROCESSES):
         raise ValueError("invalid or empty snapshot")
     seen = set()
     for p in frame["processes"]:
-        if (not isinstance(p, dict) or not counter(p.get("pid")) or p["pid"] == 0
+        if (not isinstance(p, dict) or p.keys() != FIELDS or not counter(p["pid"]) or p["pid"] == 0
                 or p["pid"] in seen or not counter(p.get("ppid"))
                 or any(k not in p or (p[k] is not None and not counter(p[k]))
                        for k in ("start", "cpu_us", "euid"))
-                or any(not isinstance(p.get(k), str) or len(p[k]) > 32768 for k in ("path", "name"))):
+                or any(not isinstance(p[k], str) or len(p[k]) > 32768 or "\0" in p[k]
+                       for k in ("path", "name")) or len(p["name"]) > 1024):
             raise ValueError("invalid process record")
         seen.add(p["pid"])
 
@@ -76,12 +83,13 @@ def validate_baseline(base, source):
             or base.get("platform") not in ("linux", "windows")
             or not counter(base.get("samples")) or base["samples"] < 4
             or not counter(base.get("min_resolved")) or not base["min_resolved"]
-            or not isinstance(base.get("profiles"), dict) or not base["profiles"]):
+            or not isinstance(base.get("profiles"), dict) or not 1 <= len(base["profiles"]) <= MAX_PROFILES):
         raise ValueError("invalid baseline or different source")
     for profile in base["profiles"].values():
         if (not isinstance(profile, dict) or not isinstance(profile.get("parents"), list)
-                or not all(isinstance(x, str) for x in profile["parents"])
+                or len(profile["parents"]) > MAX_RELATIONS or not all(isinstance(x, str) for x in profile["parents"])
                 or not isinstance(profile.get("uids"), list) or not all(map(counter, profile["uids"]))
+                or len(profile["uids"]) > MAX_RELATIONS
                 or type(profile.get("peak_cpu")) not in (int, float)
                 or not 0 <= profile["peak_cpu"] < 2**64):
             raise ValueError("invalid baseline profile")
@@ -91,6 +99,7 @@ class Detector:
     def __init__(self, baseline, *, learning=False):
         self.base = baseline
         self.learning = learning
+        self.learned_chars = 0
         self.reset()
 
     def reset(self):
@@ -139,11 +148,18 @@ class Detector:
                 current[identity] = (p["cpu_us"], window)
             sustained = min(window) if len(window) == 3 else 0
             if self.learning:
+                if key not in profiles:
+                    self.learned_chars += len(key)
                 profile = profiles.setdefault(key, {"parents": [], "uids": [], "peak_cpu": 0})
                 if parent and parent not in profile["parents"]:
                     profile["parents"].append(parent)
+                    self.learned_chars += len(parent)
                 if p["euid"] is not None and p["euid"] not in profile["uids"]:
                     profile["uids"].append(p["euid"])
+                    self.learned_chars += 10
+                if (len(profiles) > MAX_PROFILES or self.learned_chars > MAX_LEARNED_CHARS
+                        or max(len(profile["parents"]), len(profile["uids"])) > MAX_RELATIONS):
+                    raise ValueError("baseline exceeds capacity, check process churn")
                 profile["peak_cpu"] = max(profile["peak_cpu"], math.ceil(sustained))
                 continue
 

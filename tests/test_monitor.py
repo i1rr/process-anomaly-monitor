@@ -1,16 +1,70 @@
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import tracemalloc
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from monitor import COOLDOWN, Watch, command, learn, snapshots
+from monitor import (COOLDOWN, MAX_EVENTS, EventLog, Watch, command, learn, load_baseline,
+                     save_baseline, snapshots)
 from test_detector import frame, init, learn as baseline, process
 
 
 class ObserverTests(unittest.TestCase):
+    def test_private_state_and_exclusive_publication(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "base"
+            save_baseline(path, baseline())
+            self.assertEqual(load_baseline(path, "demo"), baseline())
+            with self.assertRaises(FileExistsError):
+                save_baseline(path, {})
+            self.assertEqual(list(path.parent.iterdir()), [path])
+            self.assertEqual(load_baseline(path, "demo"), baseline())
+            if os.name == "posix":
+                path.chmod(0o644)
+                with self.assertRaises(ValueError):
+                    load_baseline(path, "demo")
+                link = path.parent / "linked.log"
+                link.symlink_to(path)
+                with self.assertRaises(ValueError):
+                    EventLog(link)
+
+    def test_frame_size_and_truncation(self):
+        with patch("monitor.MAX_FRAME", 32):
+            for code in ("print('x'*40)", "print('{}', end='')"):
+                with snapshots([sys.executable, "-c", code], 5) as frames:
+                    with self.assertRaises(EOFError):
+                        next(frames)
+
+    def test_high_priority_first_and_overflow_explicit(self):
+        log = []
+        observer = Watch(baseline(), log.append)
+        rows = [process(i+2, f"/bin/demo{i}") for i in range(MAX_EVENTS+5)]
+        observer.accept(frame(0, init, *rows, process(1000, "/tmp/alert")), 0)
+        self.assertEqual(log[1]["image"], "/tmp/alert")
+        self.assertEqual(log[-1], {"event": "alert_overflow", "severity": "high", "omitted": 6})
+        self.assertEqual(len(log), MAX_EVENTS+2)
+
+    def test_repeated_churn_has_bounded_state(self):
+        observer = Watch(baseline(), lambda event: None)
+        with patch("monitor.MAX_RECENT", 128):
+            tracemalloc.start()
+            try:
+                for t in range(2000):
+                    observer.accept(frame(t, init, process(t + 2, f"/opt/demo{t}")), t / 10)
+                    if t == 499:
+                        warm = tracemalloc.get_traced_memory()[0]
+                retained = tracemalloc.get_traced_memory()[0] - warm
+                self.assertLess(retained, 512 * 1024)
+                self.assertLessEqual(len(observer.last), 128)
+                self.assertEqual(len(observer.detector.previous), 2)
+            finally:
+                tracemalloc.stop()
+
     def test_cooldown_log_loss_and_recovery(self):
         events = []
         observer = Watch(baseline(), events.append)
