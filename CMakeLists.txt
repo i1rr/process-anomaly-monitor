@@ -81,7 +81,7 @@ if(BUILD_TESTING)
         set_tests_properties(agent PROPERTIES TIMEOUT 90)
         add_test(NAME notifications COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_notify.py")
-        foreach(suite IN ITEMS ledger routes os_events behavior)
+        foreach(suite IN ITEMS ledger routes os_events behavior witness robustness)
             add_test(NAME ${suite} COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_${suite}.py")
         endforeach()
