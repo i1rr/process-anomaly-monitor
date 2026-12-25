@@ -103,7 +103,8 @@ def atomic(path, data=None, target=None):
         if target is not None:
             tmp.symlink_to(target)
         else:
-            with tmp.open("xb") as out:
+            # Inherited default ACLs can override the process umask.
+            with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644), "wb") as out:
                 out.write(data)
                 out.flush()
                 os.fsync(out.fileno())
@@ -149,7 +150,7 @@ def manifest(folder):
     for path in folder.rglob("*"):
         info = path.lstat()
         require(info.st_uid == OWNER and not info.st_mode & 0o022 and not path.is_symlink(),
-                "Unexpected ownership, mode or link in release.")
+                f"Unexpected ownership, mode or link in release at {path.relative_to(folder)}.")
         if path != folder / ".files.json" and not stat.S_ISDIR(info.st_mode):
             files[str(path.relative_to(folder))] = [stat.S_IMODE(info.st_mode),
                                                     hashlib.sha256(regular(path)).hexdigest()]
@@ -209,12 +210,14 @@ exec /usr/bin/python3 -I -B "$root/scripts/agent.py" "$@"
 """
     tmp = Path(tempfile.mkdtemp(prefix=".staging-", dir=releases))
     try:
+        # Create each level with a write mask even under an inherited ACL.
+        for name in ("scripts", "packaging", "packaging/linux"):
+            (tmp / name).mkdir(mode=0o755)
         for rel in files:
             data = regular(package / rel)
             if rel.suffix == ".py":
                 compile(data, str(rel), "exec")
             target = tmp / rel
-            target.parent.mkdir(exist_ok=True, parents=True)
             target.write_bytes(data)
             target.chmod(0o755 if str(rel) == NAME or rel.name == "install.sh" else 0o644)
         launcher = tmp / "packaging/linux" / ACCOUNT
