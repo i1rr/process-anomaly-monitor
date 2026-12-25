@@ -4,6 +4,7 @@ from collections import Counter
 from contextlib import closing
 import io
 import json
+import queue
 from pathlib import Path
 import random
 import sqlite3
@@ -18,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 from detector import Detector, new_baseline, validate_baseline
 from ledger import Ledger, decode, encode, entries, get
+from monitor import SnapshotTimeout, receive_frames
 import os_events
 import reports
 from routes import Delivery
@@ -215,6 +217,35 @@ class ServiceFaults(unittest.TestCase):
         self.assertIn("monitor_offline", events)
         self.assertEqual(self.log.next_delivery("webhook", int(time.time()))[0]["counts"],
                          {"monitor_offline": 1})
+
+    def test_slow_tick_and_recovery_survive_an_agent_restart(self):
+        q = queue.Queue()
+        q.put(b"private")
+        with patch("monitor.time.monotonic", side_effect=[0, 0, 16]):
+            with self.assertRaises(SnapshotTimeout) as ex:
+                next(receive_frames(q, 15, lambda: False))
+        service = self.service(self.log)
+        service.args.collector = self.root / "fixture"
+        service.args.socket = None
+        service.args.once = True
+        with patch("runtime.snapshots", side_effect=ex.exception):
+            self.assertEqual(service.run(), 1)
+        service.shutdown()
+        event = next(r["evidence"] for r in entries(self.log.db) if r["event"] == "monitor_offline")
+        self.assertTrue(event["pending_frame"])
+        self.assertEqual(event["longest_tick_ms"], 16000)
+        self.assertNotIn("private", str(event))
+        restarted = self.service(self.log)
+        restarted.accept(snapshot(0))
+        self.assertTrue(restarted.offline)
+        self.assertFalse(get(self.log.db, "health")["review_ready"])
+        restarted.accept(snapshot(1))
+        restarted.accept(snapshot(2))
+        self.assertFalse(restarted.offline)
+        self.assertIsNone(get(self.log.db, "collector_outage"))
+        restores = [r for r in entries(self.log.db) if r["event"] == "monitor_restored"]
+        self.assertEqual(len(restores), 1)
+        self.assertIn("outage_seconds", restores[0]["evidence"])
 
     def test_partial_coverage_is_visible_with_a_working_listener_table(self):
         service = self.service(self.log)

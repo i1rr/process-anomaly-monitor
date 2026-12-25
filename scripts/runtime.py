@@ -11,7 +11,7 @@ import time
 
 from detector import Detector, HIGH, image, reasons_for, short_label
 from ledger import Ledger, get, identity, MAX_BATCH, single_writer
-from monitor import command, snapshots
+from monitor import SnapshotTimeout, command, snapshots
 from os_events import EventSource
 from qualification import Trial
 from reports import publish
@@ -117,7 +117,8 @@ class Service:
         self.health = {"running": True, "interval": args.interval, "mode": mode,
                        "source": args.events.split(":")[0] if self.feed else "Snapshots only",
                        "channels": sorted(delivery.routes), "starts": 0, "exits": 0}
-        self.offline, self.valid_frames = False, 0
+        self.outage = get(ledger.db, "collector_outage")
+        self.offline, self.valid_frames = self.outage is not None, 0
         self.last_clock = time.time() - time.monotonic()
         self.policy = digest([get(ledger.db, "stream"), base, self.feed_key, args.interval,
                               getattr(args, "socket", None)])
@@ -182,10 +183,13 @@ class Service:
             self.next_health = 0
         self.last_clock = offset
         self.valid_frames += 1
-        if self.offline and self.valid_frames >= 2:
+        restored = self.offline and self.valid_frames >= 2
+        if restored:
             self.offline = False
             self.next_health = 0
-            events.append({"event": "monitor_restored", "severity": "info"})
+            events.append({"event": "monitor_restored", "severity": "info",
+                           "outage_seconds": max(0, now - self.outage)})
+            self.outage = None
         self.last_sample = tick
         self.progress += 1
         rows = frame["processes"]
@@ -252,6 +256,8 @@ class Service:
                 or live_cpu != self.health.get("live_cpu")):
             self.next_health = 0
         update = {}
+        if restored:
+            update["collector_outage"] = None
         if complete and tick >= self.next_learning and self.detector.interval:
             update["workloads"] = sample_workloads(self.detector, frame, self.policy, events)
             self.next_learning = tick + 300
@@ -326,9 +332,15 @@ class Service:
                 self.next_health = 0
                 if not self.offline:
                     self.offline = True
-                    self.health.update(time=int(time.time()), warnings=["Collector offline"], review_ready=False)
-                    self.record([{"event": "monitor_offline", "severity": "high",
-                                  "reason": type(exc).__name__}], int(time.time()), {"health": self.health})
+                    self.outage = int(time.time())
+                    self.health.update(time=self.outage, warnings=["Collector offline"], review_ready=False)
+                    fault = dict(event="monitor_offline", severity="high", reason=type(exc).__name__,
+                                 progress=self.progress, interval=self.args.interval)
+                    if self.last_sample is not None:
+                        fault["since_sample_ms"] = round(1000 * (time.monotonic() - self.last_sample))
+                    if isinstance(exc, SnapshotTimeout):
+                        fault.update(exc.timings)
+                    self.record([fault], self.outage, {"health": self.health, "collector_outage": self.outage})
                     publish(self.args.state, self.log.db)
                 if self.args.once:
                     return 1

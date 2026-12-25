@@ -128,15 +128,28 @@ def snapshots(cmd, timeout, *, tick=None, endpoint=None):
             reader.join(timeout=2)
 
 
+class SnapshotTimeout(TimeoutError):
+    """Keep timing evidence without retaining any process content."""
+
+    def __init__(self, timeout, elapsed, longest_tick, pending):
+        super().__init__("snapshot deadline missed")
+        self.timings = dict(deadline_s=timeout, elapsed_ms=round(1000 * elapsed),
+                            longest_tick_ms=round(1000 * longest_tick), pending_frame=pending)
+
+
 def receive_frames(mailbox, timeout, tick):
     while True:
-        deadline = time.monotonic() + timeout
+        started = time.monotonic()
+        longest_tick = 0
         while True:
+            before = time.monotonic()
             if tick and tick():
                 return
-            remaining = deadline - time.monotonic()
+            after = time.monotonic()
+            longest_tick = max(longest_tick, after - before)
+            remaining = timeout - (after - started)
             if remaining <= 0:
-                raise TimeoutError("snapshot deadline missed")
+                raise SnapshotTimeout(timeout, after - started, longest_tick, not mailbox.empty())
             try:
                 line = mailbox.get(timeout=min(remaining, 0.25) if tick else remaining)
                 break
