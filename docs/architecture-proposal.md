@@ -1,6 +1,6 @@
 # Process Anomaly Monitor v1.0 architecture proposal
 
-**Decision pending · Phase 1.** This describes the proposed release. The [README](../README.md) describes the software that runs today. See the [roadmap and release checks](../ROADMAP.md) for the evidence required before deployment.
+**Architecture approved with a local-first default.** This document preserves the original design discussion. Each Linux or Windows installation works independently. The [implemented service](../README.md) writes a private report and offers optional HTTPS, email and Telegram delivery. A separate observer can pull redacted journal pages over SSH. There is no required phone, relay or cloud service. The observer checks progress independently. Provider escalation policies remain external. The [threat model](threat-model.md) shows the implemented boundaries and the [roadmap](../ROADMAP.md) tracks qualification.
 
 [Decisions](#decisions-to-record-before-implementation) · [Sources and alternatives](#collection-choices) · [Languages and permissions](#runtime-and-trust-boundaries) · [Detection](#detection-and-review) · [Notifications](#evidence-and-notification-design) · [Failure behavior](#failure-behavior)
 
