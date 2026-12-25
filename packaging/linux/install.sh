@@ -25,6 +25,9 @@ import tempfile
 NAME = "process-anomaly-monitor"
 ACCOUNT = "process-monitor"
 UNIT = NAME + ".service"
+SOCKET = NAME + "-collector.socket"
+SAMPLER = NAME + "-collector@.service"
+STREAM = Path("/run") / NAME / "collector.sock"
 VERSION = r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][a-zA-Z0-9_.+-]+)?"
 MARKER = ".installation"
 OWNER = os.geteuid()
@@ -35,6 +38,8 @@ package = Path(sys.argv[1]).resolve().parents[2]
 parser = argparse.ArgumentParser(prog="install.sh", description="Manage a verified Linux release")
 parser.add_argument("action", choices=("install", "rollback", "uninstall"), nargs="?", default="install")
 parser.add_argument("--user", action="store_true", help="install for this account using systemd --user")
+parser.add_argument("--system-scope", action="store_true",
+                    help="opt into a separate system sampler with CAP_SYS_PTRACE")
 parser.add_argument("--no-start", action="store_true", help="stage files offline without calling systemctl")
 args = parser.parse_args(sys.argv[2:])
 
@@ -46,6 +51,7 @@ def require(test, message):
 
 require(sys.platform == "linux" and sys.version_info >= (3, 11), "Use Linux with Python 3.11 or newer.")
 if args.user:
+    require(not args.system_scope, "--system-scope requires a system installation.")
     home = Path.home()
     require(home.is_absolute() and home == home.resolve() and home != Path("/")
             and home.stat().st_uid == OWNER and not home.stat().st_mode & 0o022,
@@ -70,6 +76,7 @@ releases = root / "releases"
 current = root / "current"
 previous = root / "previous"
 wrapper = current / "packaging/linux" / ACCOUNT
+collector_units = (unit.with_name(SOCKET), unit.with_name(SAMPLER)) if not args.user else ()
 
 
 def directory(path):
@@ -173,11 +180,16 @@ def stage():
     src = package / "scripts"
     files = [Path("VERSION"), Path(NAME), Path("packaging/linux/install.sh"),
              Path("packaging/linux") / UNIT, Path("packaging/linux") / (NAME + ".user.service")]
+    files.extend(Path("packaging/linux") / p.name for p in collector_units)
     require(src.is_dir() and not src.is_symlink() and (src / "agent.py").is_file()
             and (src / "witness.py").is_file()
             and not (package / "packaging").is_symlink() and not (package / "packaging/linux").is_symlink(),
             "Incomplete package or unexpected link.")
     files.extend(p.relative_to(package) for p in src.glob("*.py"))
+    collect = f'set -- --collector "$root/{NAME}" "$@"'
+    if not args.user:
+        collect = (f'if [ -f {unit.with_name(SOCKET)} ]; then '
+                   f'set -- --socket {STREAM} "$@"; else {collect}; fi')
     cli = f"""#!/bin/sh
 set -eu
 root={shlex.quote(str(current))}
@@ -188,7 +200,7 @@ case "${{1:-}}" in
         op=$1
         shift
         case "$op" in
-            run|learn) set -- --collector "$root/{NAME}" "$@" ;;
+            run|learn) {collect} ;;
             observe) state="$HOME/.local/state/process-anomaly-observer" ;;
         esac
         set -- "$op" --state "$state" "$@" ;;
@@ -222,9 +234,68 @@ exec /usr/bin/python3 -I -B "$root/scripts/agent.py" "$@"
             shutil.rmtree(tmp)
 
 
-def activate(target):
+def units(target, scoped):
+    folder = target / "packaging/linux"
+    main = regular(folder / template)
+    if not scoped:
+        return {unit: main}
+    # Only the unprivileged observer depends on the socket. Neither helper
+    # has an Install section or an independently enabled startup target.
+    binary = f"--collector {current / NAME}".encode()
+    require(main.count(binary) == 1 and main.count(b"[Unit]\n") == 1,
+            "This release does not support the system sampler.")
+    main = main.replace(binary, f"--socket {STREAM}".encode())
+    main = main.replace(b"[Unit]\n", f"[Unit]\nRequires={SOCKET}\nAfter={SOCKET}\n".encode())
+    result = {p: regular(folder / p.name) for p in collector_units}
+    result[unit] = main
+    return result
+
+
+def managed_units(old):
+    paths = (unit, *collector_units)
+    installed = {p for p in paths if os.path.lexists(p)}
+    if not installed and not old:
+        return {}
+    require(old, "Found pre-existing units outside this installation.")
+    expected = units(old, bool(installed.difference({unit})))
+    require(installed == expected.keys(), "Managed unit files are missing.")
+    for path, content in expected.items():
+        info = path.lstat()
+        require(info.st_uid == OWNER and info.st_nlink == 1 and not info.st_mode & 0o022
+                and regular(path) == content, f"Untrusted or modified unit {path}.")
+    return expected
+
+
+def check_scope(previously_scoped):
+    if not args.no_start:
+        version = subprocess.check_output([SYSTEMCTL, "--version"], text=True)
+        require("+SECCOMP" in version and "Seccomp:" in Path("/proc/self/status").read_text(),
+                "The optional sampler needs systemd and kernel seccomp support.")
+    directory(STREAM.parent)
+    if os.path.lexists(STREAM):
+        info = STREAM.lstat()
+        require(previously_scoped and stat.S_ISSOCK(info.st_mode)
+                and info.st_uid == pwd.getpwnam(ACCOUNT).pw_uid and stat.S_IMODE(info.st_mode) == 0o600,
+                "Refusing to replace an untrusted collector socket.")
+
+
+def stop(installed, *, disable=False, check=True):
+    if unit in installed:
+        if disable:
+            service("disable", "--now", UNIT, check=check)
+        else:
+            service("stop", UNIT, check=check)
+    if unit.with_name(SOCKET) in installed:
+        # PartOf stops every accepted instance with its socket.
+        service("stop", SOCKET, check=check)
+
+
+def activate(target, selected, replaced):
     atomic(current, target=target.relative_to(root))
-    atomic(unit, data=regular(target / "packaging/linux" / template))
+    for path in replaced.keys() - selected.keys():
+        path.unlink(missing_ok=True)
+    for path, data in selected.items():
+        atomic(path, data=data)
     atomic(command, target=wrapper)
     service("daemon-reload")
     service("enable", "--now", UNIT)
@@ -237,16 +308,14 @@ def operate():
     prior = linked(previous)
     require(not os.path.lexists(command) or (command.is_symlink() and os.readlink(command) == str(wrapper)),
             f"Refusing to replace unrelated command {command}.")
-    if os.path.lexists(unit):
-        require(old and regular(unit) == regular(old / "packaging/linux" / template),
-                "Unit was modified. Keep local settings in a systemd drop-in.")
+    installed = managed_units(old)
+    was_scoped = unit.with_name(SOCKET) in installed
     if args.action == "uninstall":
         folders = list(releases.iterdir())
         for folder in folders:
             verify(folder)
-        if unit.exists():
-            service("disable", "--now", UNIT)
-        for item in (command, unit, current, previous):
+        stop(installed, disable=True)
+        for item in (command, *installed, current, previous):
             item.unlink(missing_ok=True)
         service("daemon-reload")
         for folder in folders:
@@ -261,22 +330,24 @@ def operate():
         target = prior
     else:
         target = stage()
+    selected = units(target, args.system_scope)
     state_directory()
-    if old and unit.exists():
-        service("stop", UNIT)
+    if args.system_scope:
+        check_scope(was_scoped)
+    stop(installed)
     try:
         if old and old != target:
             atomic(previous, target=old.relative_to(root))
-        activate(target)
+        activate(target, selected, installed)
     except (OSError, subprocess.CalledProcessError):
-        service("disable", "--now", UNIT, check=False)
+        stop(selected, disable=True, check=False)
         if old:
             print("Restoring previous service after activation failure.", file=sys.stderr)
             if prior:
                 atomic(previous, target=prior.relative_to(root))
             else:
                 previous.unlink(missing_ok=True)
-            activate(old)
+            activate(old, installed, selected)
         raise
     print(f"{'Staged' if args.no_start else 'Activated'} {target.name}. Command {command}. State {state}")
 

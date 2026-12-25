@@ -1,0 +1,53 @@
+[Unit]
+Description=Read-only native process metadata sampler
+PartOf=process-anomaly-monitor-collector.socket
+After=process-anomaly-monitor-collector.socket
+CollectMode=inactive-or-failed
+RefuseManualStart=yes
+
+[Service]
+Type=exec
+DynamicUser=yes
+ExecStart=/opt/process-anomaly-monitor/current/process-anomaly-monitor --interval 5
+StandardInput=null
+StandardOutput=socket
+StandardError=null
+CapabilityBoundingSet=CAP_SYS_PTRACE
+AmbientCapabilities=CAP_SYS_PTRACE
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateIPC=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ReadOnlyPaths=/proc
+InaccessiblePaths=/etc /var /run /tmp -/dev/shm
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+# Keep the host network namespace for /proc/net. Only the inherited stream
+# is needed. Do not allow creation of sockets, connections or additional tasks.
+RestrictAddressFamilies=none
+SystemCallArchitectures=native
+SystemCallFilter=access arch_prctl brk clock_gettime clock_nanosleep close exit exit_group
+SystemCallFilter=faccessat faccessat2 fcntl fstat fstatfs futex getdents getdents64
+SystemCallFilter=getegid geteuid getgid getpid getrandom gettid getuid lseek madvise
+SystemCallFilter=mmap mprotect mremap munmap nanosleep newfstatat open openat pread64
+SystemCallFilter=prlimit64 read readlink readlinkat readv rseq rt_sigaction rt_sigprocmask
+SystemCallFilter=rt_sigreturn set_robust_list set_tid_address stat statx sysinfo uname write writev
+SystemCallFilter=~ptrace process_vm_readv process_vm_writev pidfd_getfd pidfd_send_signal
+SystemCallFilter=~kill tkill tgkill rt_sigqueueinfo rt_tgsigqueueinfo socket socketpair connect
+SystemCallErrorNumber=EPERM
+UMask=0077
+LimitCORE=0
+LimitNOFILE=128
+MemoryMax=96M
+CPUQuota=25%
+TasksMax=1
+TimeoutStopSec=10

@@ -41,6 +41,9 @@ with tempfile.TemporaryDirectory(prefix="monitor-install-") as scratch:
             raise AssertionError((action, result.returncode, result.stderr.decode()))
 
     command.parent.mkdir(parents=True)
+    invalid = subprocess.run(["/bin/sh", install, "--user", "--system-scope", "--no-start"],
+                             env=env, cwd=base, capture_output=True, timeout=15)
+    assert invalid.returncode != 0 and not root.exists()
     command.write_text("unrelated")
     manage("install", False)
     assert command.read_text() == "unrelated"
@@ -50,6 +53,9 @@ with tempfile.TemporaryDirectory(prefix="monitor-install-") as scratch:
     assert os.readlink(root / "current") == "releases/1.0.0-rc.1"
     assert stat.S_IMODE(state.stat().st_mode) == 0o700
     assert "WatchdogSec=60" in unit.read_text() and "User=" not in unit.read_text()
+    assert "--socket" not in unit.read_text() and "--socket" not in command.read_text()
+    assert not list(unit.parent.glob("*-collector*"))
+    assert not list((root / "current/packaging/linux").glob("*-collector*"))
     assert (root / "current" / name).stat().st_mode & 0o111
     assert command.is_symlink() and command.resolve().is_file()
     assert not (root / "previous").exists()

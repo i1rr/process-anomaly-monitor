@@ -82,6 +82,11 @@ jobs:
       - name: Check Linux install, upgrade, rollback and removal in a temporary home
         if: runner.os == 'Linux' && matrix.config == 'Release'
         run: sh tests/test_linux_install.sh build/process-anomaly-monitor
+      - name: Check Linux service lifecycle and sampler isolation on a disposable hosted runner
+        if: runner.os == 'Linux' && matrix.config == 'Release' && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: sh tests/test_linux_system.sh build/process-anomaly-monitor
       - name: Measure synthetic load, queue recovery and burst accounting
         if: matrix.config == 'Release'
         run: python tests/benchmark.py --ci

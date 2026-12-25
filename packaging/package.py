@@ -87,7 +87,9 @@ def package(build, output, archive):
     paths.extend("scripts/" + s + ".py" for s in SCRIPTS)
     if not windows:
         paths.extend(["packaging/linux/install.sh", "packaging/linux/" + NATIVE + ".service",
-                      "packaging/linux/" + NATIVE + ".user.service"])
+                      "packaging/linux/" + NATIVE + ".user.service",
+                      "packaging/linux/" + NATIVE + "-collector.socket",
+                      "packaging/linux/" + NATIVE + "-collector@.service"])
     files = {p: (ROOT / p).read_bytes().replace(b"\r\n", b"\n") for p in paths}
     binary = NATIVE + (".exe" if windows else "")
     files[binary] = (build / binary).read_bytes()
