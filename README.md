@@ -2,6 +2,8 @@
 
 Watch a Linux or Windows machine for changes in how programs run. The monitor reports evidence for review. It never quarantines files, changes privileges or stops the programs it observes.
 
+The [v1.0 architecture proposal](docs/architecture-proposal.md) and [release checklist](ROADMAP.md) are under review. The instructions below cover the current implementation.
+
 A C++20 collector reads process metadata and prints one JSON snapshot per line. A Python observer starts the collector locally or over SSH, compares snapshots with a trusted baseline and writes a rotating event log. Optional [ntfy](https://docs.ntfy.sh/publish/) phone alerts contain only predefined messages and counts.
 
 **For a server, run the observer on a different, always-on machine.** That keeps the baseline, log and notification credentials separate from the server. The collector is visible in the process list. A dropped connection, invalid data or stalled collector triggers an alert. A compromised host can still provide misleading data.
