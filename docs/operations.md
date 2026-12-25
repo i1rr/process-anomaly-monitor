@@ -82,7 +82,7 @@ On Linux create the file in the state directory as the service owner, mode 0600.
 Environment="MONITOR_OPTIONS=--routes /var/lib/process-anomaly-monitor/routes.json"
 ~~~
 
-For Windows pass the protected file to the installer using `-Routes`. For a foreground agent use `run --routes PATH`. Check that status lists only the intended destinations. Test on a disposable endpoint before trusting real delivery. The [loopback suite](../tests/test_transport.py) uses temporary certificates and keys.
+For Windows pass the protected file to the installer using `-Routes`. For a foreground agent use `run --routes PATH`. Check that status lists only the intended destinations. Test on a disposable endpoint before trusting real delivery. The [loopback suite](https://github.com/i1rr/process-anomaly-monitor/blob/main/tests/test_transport.py) uses temporary certificates and keys.
 
 High-priority and recovery categories are queued, with counts and timestamps. Review and suspicious findings stay local. The webhook body has `version`, `host` and `messages`. Each message contains `id`, Unix `time` and a `counts` object. Deduplicate by host and message ID and return success only after durable acceptance. A webhook can feed an authenticated n8n workflow. Minimize stored execution data and do not echo credentials or forward process details.
 

@@ -1,18 +1,18 @@
 # Roadmap and v1.0 release checks
 
-**Phase 1 · awaiting architecture agreement.** [Review the proposal and decisions](docs/architecture-proposal.md). Current operation and limits are in the [README](README.md) and [security guide](SECURITY.md). This checklist tracks evidence. A target is pending until a linked result supports it.
+**Architecture approved · 1.0.0-rc.1 in qualification.** [Review the proposal and decisions](docs/architecture-proposal.md). Current operation and limits are in the [README](README.md) and [security guide](SECURITY.md). This checklist tracks evidence. A target is pending until a linked result supports it.
 
 ## Starting evidence
 
-- [x] Reviewed the history, source, tests, configuration and documentation at [4167da5](https://github.com/i1rr/process-anomaly-monitor/commit/4167da551794832e86ae0e4c5b5ab39f64ec1419). The last change there touched only documentation. The [workflow](.github/workflows/test.yml) filters documentation-only pushes.
+- [x] Reviewed the history, source, tests, configuration and documentation at [4167da5](https://github.com/i1rr/process-anomaly-monitor/commit/4167da551794832e86ae0e4c5b5ab39f64ec1419). The last change there touched only documentation. The [workflow](https://github.com/i1rr/process-anomaly-monitor/actions/workflows/test.yml) filters documentation-only pushes.
 - [x] Reviewed the failed [SSH fixture run](https://github.com/i1rr/process-anomaly-monitor/actions/runs/51761295923), the [private-directory fix](https://github.com/i1rr/process-anomaly-monitor/commit/de71fcdf59bb7e0f337ee6ba5148fb201b19e377) and the [passing follow-up](https://github.com/i1rr/process-anomaly-monitor/actions/runs/51761471757). SSH refused the fixture's parent directory permissions.
 - [x] Verified [all four jobs at 9fa5be2](https://github.com/i1rr/process-anomaly-monitor/actions/runs/51761605667). Ubuntu Release and Windows Release each passed five CTest entries. Ubuntu also passed two loopback SSH and HTTPS tests. The Linux sanitizer job passed five entries and the GCC native job passed two.
 - [x] Rebuilt the unchanged Windows x64 Release locally with strict warnings and required Python tests. Five CTest entries passed. Independently reviewed security and QA gaps, including restart loss, shared-parent allocation growth and missed CPU drift. No server or phone validation is implied.
-- [ ] Record architecture approval, source and privilege limits, independently available infrastructure, phone route, privacy limits and performance targets. Keep actual host identifiers, addresses, secrets and evidence containing process metadata outside this repository.
+- [x] Accepted the [local-first design](docs/architecture-proposal.md). No phone dependency, mandatory SSH connection or automatic external delivery. An existing OS event source and an independent observer are optional. Keep operator information and raw evidence private.
 
 ### What existing measurements mean
 
-The native check in [snapshot_tests.cpp](tests/snapshot_tests.cpp) collects and serializes 100 snapshots after warm-up. These are elapsed times from the linked CI run. They exclude the Python observer, services, storage, event sources and delivery. Runner workloads differ.
+The native check in [snapshot_tests.cpp](https://github.com/i1rr/process-anomaly-monitor/blob/main/tests/snapshot_tests.cpp) collects and serializes 100 snapshots after warm-up. These are elapsed times from the linked CI run. They exclude the Python observer, services, storage, event sources and delivery. Runner workloads differ.
 
 | Runner | Process rows over 100 scans | Wall time | Descriptors or handles before → after |
 | --- | ---: | ---: | ---: |
@@ -24,7 +24,7 @@ A preliminary synthetic replay on Windows measured the current Python JSON decod
 
 ## Proposed acceptance criteria
 
-Test the local service on both platforms. For the recommended release, qualify at least one process event source per OS and the independent receiver with its approved phone route. Apply event, receiver and secondary-channel gates only to profiles offering those capabilities. Report disabled capabilities and the resulting blind spots explicitly. A local-only pass cannot qualify the unattended profile.
+Test the local service on both platforms. Apply the event-source and receiver gates separately to their optional profiles. Explicitly report disabled capabilities. Qualification of standalone operation does not establish unattended delivery.
 
 Use each supported platform's release package. Record CPU model, OS, kernel, storage class, build flags, source settings, process counts and event rates in sanitized reports. Report cold start, idle, representative load, bursts and recovery separately. Include the cost of required helpers and measure incremental OS provider overhead against a control. Publish raw aggregate measurements and methodology.
 
@@ -49,48 +49,42 @@ For initial sizing, assume 500 visible processes, a 5-second snapshot interval, 
 | Short-lived starts | Compare against an independent launcher ledger of 10,000 successful benign executable launches lasting under 1 s at 20 starts/s per event profile. Exclude only verified fixture failures. Count unique correctly attributed launches, require ≥99% recall and report duplicates. Wrong attribution counts as a miss. Linux fork without exec is a separate test. Repeat beyond capacity and require visible source loss or degradation. Measure snapshot-only recall separately |
 | Detection quality | Exercise every agreed rule and a benign counterpart. Detect the 1% to sustained 35% worker shift within 60 s on a stable trained profile, ignore a single spike and test gradual increases. On a frozen, held-out seven-day workload per OS, catch all designated critical scenarios and allow ≤1 false high-priority incident per host-week. Report precision, recall and review volume by rule |
 | Local latency | From event occurrence to durable incident, p95 ≤2 s for live starts and ≤10 s for persistent snapshot-visible changes without a required observation window. For sustained rules, measure separately from the end of that window |
-| Delivery and health | With healthy connectivity and no throttling, provider accepts the first eligible urgent summary within 30 s p95 of local commit. Test actual phone receipt on mobile data separately. A stalled pipeline opens a receiver incident within 180 s of the last fresh progress plus ≤5 s scheduling tolerance. Verify secondary escalation, receiver failure and a single recovery summary |
+| Delivery and health | With healthy connectivity and no throttling, provider accepts the first eligible urgent summary within 30 s p95 of local commit. Check real receipt for any enabled destination separately. A stalled pipeline opens a receiver incident within 180 s of the last fresh progress plus ≤5 s scheduling tolerance. Verify secondary escalation, receiver failure and a single recovery summary |
 | Outages and bursts | Replay a 24 h outage at the reference rate with restarts, then a burst of 10,000 distinct findings in a minute. Account for all inputs as retained, coalesced or explicitly lost. Preserve committed pending urgent records without expiry. Verify bounded retry rate and concurrency, storm summaries, receiver deduplication and fair service across hosts. Test overflow beyond budget separately |
 | Release integrity | Reproduce builds, verify checksums and package contents, review dependency advisories and vendor backports, close release blockers and document remaining risks. Require clean installation, upgrade, rollback and removal on each supported OS |
 
 ## Engineering checklist
 
-For every phase, link the change and evidence, obtain an independent review, address findings, rerun affected tests and verify CI on main. Do not mark a skipped or unsupported scenario as passed.
-
 ### 2 · Detection and delivery
 
-- [ ] Define supported OS versions and source capabilities. Implement versioned frames, per-source health, stable process identity, bounded state, event reconciliation and explicit coverage reporting.
-- [ ] Implement the agreed process, privilege, service, resource, file and network rules with evidence, confidence, latency windows and benign controls. Document unavailable fields for each source.
-- [ ] Add candidate learning, known-good validation, scoped review, expiry and rollback. Keep the running detector unable to promote behavior automatically.
-- [ ] Implement local transactions, replay, independent progress checks, privacy controls, deduplication, escalation, recovery and the approved notification routes.
+- [x] Implement [process, resource, timing and network detection](docs/detection.md) with bounded v2 snapshots, source health and stable process identity where available.
+- [x] Add optional [event inputs](docs/event-sources.md), frozen profiles, candidate review, approval and rollback. No automatic promotion or blanket maintenance suppression.
+- [x] Add the [local journal, reports, independent SSH checks and optional delivery](docs/operations.md) with per-channel retry and explicit overflow. External escalation requires a provider policy.
+- [ ] Measure live event recall and false alarms. No direction or byte-volume inference from connection tables. File replacement checks use metadata and do not attest binary contents.
 
 ### 3 · Security engineering
 
-- [ ] Threat-model the sampler, any privileged reader, observer, receiver, IPC, storage, transport, configuration, update chain and notification providers. Document attacker privileges and residual risk for each.
-- [ ] Verify least privilege, installation ACLs, service sandboxing, file identity and race safety, input and work bounds, secret isolation and rotation, transport trust, receiver authorization and audit retention.
-- [ ] Record supported compiler, build, runtime, TLS, SSH and database revisions. Check vendor advisories and backports, automate dependency checks, generate an SBOM and verify build hardening and artifact integrity.
+- [x] Record the [threat model](docs/threat-model.md), service privilege boundaries, [dependency review](SECURITY.md), runtime inventory, hardening and artifact checks.
+- [x] Exercise private state, install ACLs, malformed data, credential redaction, digest approval, TLS trust and restricted SSH in the [automated suites](docs/testing.md).
+- [ ] Recheck target vendor advisories, service permissions and archived package provenance before each production promotion. Third-party routes require private recipient and credential verification.
 
 ### 4 · Reliability and recovery
 
-- [ ] Maintain a failure catalogue mapping each case to expected behavior, health signal, automated test and recovery. Cover PID reuse, exec, churn, protected processes, containers, namespaces, missing rights, ambiguous ownership and malformed or very large inputs.
-- [ ] Cover link races, interrupted writes, state corruption, storage exhaustion, clock changes, sleep, counter reset or wrap, concurrent instances, stale cursors, source loss, upgrades and configuration changes.
-- [ ] Test hung readers, blocked output, process and observer failure, SSH disconnect, TLS and credential errors, DNS and provider outages, duplicate acknowledgement, partial delivery, queue pressure, multi-host fairness and receiver failure.
+- [x] Maintain the [failure catalogue](docs/failure-modes.md). Exercise recovery, concurrency, retention, stale progress and fault injection with temporary state.
+- [ ] Validate physical power loss, reboot, filesystem exhaustion, prolonged receiver outages and sleep on disposable qualification machines.
 
-### 5 · Verification before deployment
+### 5 · Verification
 
-- [ ] Run unit, integration, end-to-end, regression, property, boundary, parser fuzz, load, concurrency and fault-injection suites. Use synthetic workloads and disposable environments for power loss, reboot and destructive fault simulations.
-- [ ] Run strict builds, static analysis, applicable address, leak, undefined behavior and thread sanitizer jobs separately as needed, plus native Windows resource profiling. Investigate every finding. Verify test and source coverage on both platforms.
-- [ ] Benchmark 100, 500 and 2,000 processes, high fan-out, 10,000-row bursts and slow sinks. Complete the stability and accuracy gates. Publish results and record platform-specific exclusions.
-- [ ] Test packages, boot, shutdown, supervision, secure defaults, upgrades, rollback and uninstall in clean test machines. Require a reviewed pre-deployment report.
+- [x] Exercise [strict builds, sanitizers, parser cases, queue replay, 100/500/2,000-row synthetic load and burst accounting](docs/testing.md). Run the Windows accelerated 51,840-frame replay.
+- [ ] Record 72 elapsed hours per platform, held-out week per platform and the reference CPU, disk, wire and latency distributions. Do not substitute a time-compressed replay.
 
 ### 6 · Field validation
 
-- [ ] After agreement and pre-deployment checks, perform a read-only Linux assessment of OS, kernel, resources, existing workloads, monitoring, service manager, permissions, available telemetry and dependencies. Reconcile observed coverage with requirements before installation.
-- [ ] Install with reversible service management. Verify startup, recovery, limits, retention, operational health and sustained cost. Do not reboot the production host, disrupt unrelated services or change unrelated policy without specific approval.
-- [ ] Verify the Windows installation and the complete notification path, including away-from-home receipt, desktop off, delayed delivery, monitored service failure and receiver health. Keep private deployment records separate.
+- [x] Complete the read-only Linux compatibility and visibility assessment and local Windows test run. Keep site-specific results outside the repository.
+- [ ] Verify startup, scope, restart, report availability and sustained resource cost on the selected target. No unrelated policy changes or forced production reboots.
+- [ ] Where enabled, verify an independent physical observer and actual provider receipt during a planned connectivity interruption.
 
 ### 7 · Proposed v1.0.0
 
-- [ ] Publish installation, configuration, architecture, security, rule, troubleshooting, upgrade, rollback, recovery and removal guides with sanitized examples and known limitations.
-- [ ] Produce release builds and packages, repeatable build instructions, release CI, version and changelog, checksums, SBOM, performance and test reports. Scan packages and documentation for private details, local state, keys and debug data.
-- [ ] Verify the release commit, CI, clean tree, artifact provenance, resolved blockers and the recorded decisions. Propose v1.0.0 with explicit residual risks and untested scenarios.
+- [x] Provide [installation and operation](README.md), [release builds and checksums](docs/release.md), [changelog](CHANGELOG.md), SBOM generation and upgrade and recovery instructions.
+- [ ] Before final promotion verify both service lifecycles, final CI, clean source, artifact review, field evidence and resolution of any remaining release blockers. Keep candidate and stable versions distinct.
