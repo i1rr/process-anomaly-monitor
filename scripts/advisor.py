@@ -85,7 +85,10 @@ def ask(cfg, evidence):
                 or any(type(x) is not str or x not in CHECKS for x in checks)
                 or len(set(checks)) != len(checks)):
             raise ValueError("invalid advice")
-        return [CHECKS[x] for x in checks if x != "other_host" or evidence["same_signal_other_host_within_5min"]]
+        result = [CHECKS[x] for x in checks if x != "other_host" or evidence["same_signal_other_host_within_5min"]]
+        if not result:
+            raise ValueError("no applicable checks")
+        return result
     except (KeyError, IndexError, TypeError, ValueError, AttributeError, http.client.HTTPException,
             OSError, RecursionError, OverflowError) as exc:
         raise ValueError("advisor unavailable or returned invalid advice") from exc

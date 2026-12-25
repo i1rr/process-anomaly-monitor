@@ -14,7 +14,7 @@ from ledger import Ledger, get, identity, MAX_BATCH, single_writer
 from monitor import command, snapshots
 from os_events import EventSource
 from reports import publish
-from reviews import bind, digest
+from reviews import bind, digest, sample_workloads
 from routes import Delivery, config
 
 
@@ -105,6 +105,7 @@ class Service:
                        get(ledger.db, "source_id") == self.feed_key else None)
         self.next_poll = self.next_health = self.next_delivery = 0
         self.next_report = self.next_flush = 0
+        self.next_learning = 0
         self.last_sample = None
         self.feed_failed = False
         self.feed_gap = 0
@@ -241,6 +242,9 @@ class Service:
                 or live_cpu != self.health.get("live_cpu")):
             self.next_health = 0
         update = {}
+        if complete and tick >= self.next_learning and self.detector.interval:
+            update["workloads"] = sample_workloads(self.detector, frame, self.policy, events)
+            self.next_learning = tick + 300
         if tick >= self.next_health or warnings != self.health.get("warnings"):
             self.health.update(time=now, visible=len(rows), skipped=frame["skipped"],
                                review_policy=self.policy, review_revision=revision, review_ready=ready,

@@ -60,6 +60,12 @@ def presentation(host, report, row, writable):
                   "No earlier example confirmed before the latest run."]
     if "preview" in review:
         lines += ["", "Proposed scope", quoted(review["preview"])]
+    if review.get("workload"):
+        trend = review["workload"]
+        lines += ["", f"Local reference across {int(trend['hours'])} sampled hours",
+                  f"Median hourly CPU peak {float(trend['cpu_median']):.1f}% (one core = 100%).",
+                  "Hours seen (UTC)  " + quoted(trend["hours_utc"]),
+                  "Median memory at those peaks (MiB)  " + quoted(trend["memory_mib_median"])]
     if "last" in review:
         lines += ["", "Last decision  " + quoted(review["last"])]
     if "rule" in review:
@@ -127,7 +133,8 @@ class Inbox:
             except (OSError, sqlite3.Error, subprocess.SubprocessError, RuntimeError, ValueError, TypeError, KeyError, EOFError, StopIteration,
                     IndexError, AttributeError, OverflowError, RecursionError):
                 messages.append(host + "  Unavailable. Refresh and check the connection.")
-        items.sort(key=lambda x: (x["status"] not in OPEN, ORDER.index(x["level"]), -x["number"]))
+        items.sort(key=lambda x: (-self.items[x["key"]][2]["last"], -x["number"]))
+        items.sort(key=lambda x: (x["status"] not in (*OPEN, "monitor"), ORDER.index(x["level"])))
         return dict(items=items, messages=messages, history="\r\n".join(sorted(log, reverse=True)),
                     ai=self.path.is_file())
 

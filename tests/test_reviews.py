@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import reviews as r
 from ledger import DAY, Ledger, connect, entries, get
 from reports import inspect
+from detector import Detector, new_baseline
 from test_detector import process, frame
 
 T = 1700000000
@@ -173,6 +174,25 @@ class Reviews(unittest.TestCase):
         with closing(connect(self.root, readonly=True)) as db:
             self.assertEqual(r.annotate(db, list(entries(db)), T)[0]["review"]["status"], "expected")
         self.assertEqual((self.root/"baseline.json").read_bytes(), before)
+
+    def test_passive_workload_does_not_train_on_high_or_modify_baseline(self):
+        base = new_baseline("fixture", "linux")
+        watch = Detector(base)
+        parent = dict(process(1, "/opt/parent", parent=0, start=1), file_id="parent", privilege="caps:0")
+        child = dict(process(11), file_id="child", privilege="caps:0", rss_bytes=32*1048576)
+        watch.process(frame(0, parent, child))
+        for n, pct in enumerate((1, 2, 40, 99), 1):
+            child["cpu_us"] += pct * 10000
+            snap = frame(n, parent, child)
+            watch.process(snap)
+            alerts = [] if n != 4 else [{"severity": "high", "pid": 11}]
+            samples = r.sample_workloads(watch, snap, "policy", alerts)
+            self.log.record(changes={"workloads": samples}, now=T+n*3600)
+        stats = r.typical(self.db, observation(1)["role"], T+4*3600)
+        self.assertEqual((stats["hours"], stats["cpu_median"], stats["cpu_mad"]), (3, 2, 1))
+        self.assertEqual(stats["memory_mib_median"], 32)
+        self.assertFalse(base["profiles"])
+        self.assertEqual(r.typical(self.db, observation(1)["role"], T+31*DAY), {})
 
 
 if __name__ == "__main__":

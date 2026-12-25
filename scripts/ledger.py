@@ -241,7 +241,7 @@ class Ledger:
         self.db.close()
 
     def record(self, events=(), changes=None, now=None):
-        from reviews import track
+        from reviews import store_workloads, track
         now = int(time.time()) if now is None else now
         db = self.db
         notice = {}
@@ -270,7 +270,10 @@ class Ledger:
                     category = "anomaly" if kind == "anomaly" else kind
                     notice[category] = notice.get(category, 0) + count
             for k, v in (changes or {}).items():
-                put(db, k, v)
+                if k == "workloads":
+                    store_workloads(db, now, v)
+                else:
+                    put(db, k, v)
             if notice and self.channels:
                 for channel in self.channels:
                     n = db.execute("SELECT count(*) FROM pending WHERE channel=?", (channel,)).fetchone()[0]

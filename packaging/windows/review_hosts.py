@@ -81,6 +81,8 @@ def summarize(report, now):
                 "parent": basename(evidence.get("parent")), "reasons": [r[:60] for r in reasons[:12]]}
         review = row.get("review", {})
         status = review.get("status", "open")
+        if status not in ("open", "monitor", "expected", "remembered", "session", "deferred", "investigate"):
+            raise ValueError("invalid review state")
         item["status"] = status
         counts[row["severity"]] += 1
         if status in ("expected", "remembered", "session"):
@@ -89,7 +91,7 @@ def summarize(report, now):
             deferred += 1
         elif row["severity"] != "info":
             outstanding[row["severity"]] += 1
-        if review.get("preview"):
+        if review.get("preview") and report.get("writable", True):
             suggested += 1
         if (status in ("open", "investigate", "monitor")
                 and (row["severity"] in ("high", "suspicious") or status == "investigate")):
@@ -102,7 +104,9 @@ def summarize(report, now):
                                           "network_visible", "file_identity_visible", "io_visible")}
     summary.update(warnings=warnings, counts=dict(counts), outstanding=dict(outstanding),
                    suggestions=suggested, reviewed=reviewed, deferred=deferred,
-                   learning="active" if health.get("review_ready") else "limited", flags=flagged[:50],
+                   learning="active" if (health.get("review_ready") and health["running"]
+                       and 0 <= age <= 120 and not any("integrity" in w for w in warnings)) else "limited",
+                   flags=flagged[:50],
                    more_flags=max(0, len(flagged) - 50))
     return summary, active
 
@@ -191,7 +195,8 @@ def main():
     config = json.loads(read_private(ROOT / "review.json", 2048))
     sources = [("Windows", load_report)]
     if config.get("ssh"):
-        sources.append(("Linux", lambda: load_report(config["ssh"])))
+        sources.append(("Linux", lambda: dict(load_report(config["ssh"]),
+                                              writable=config.get("decision_host") == config["ssh"])))
     folder = ROOT / "reports"
     with single_writer(folder):
         result, page = generate(sources, int(time.time()))

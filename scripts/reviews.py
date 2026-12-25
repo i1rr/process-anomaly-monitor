@@ -3,10 +3,11 @@
 from contextlib import closing
 from hashlib import sha256
 import math
+from statistics import median
 import time
 import unicodedata
 
-from detector import SHELLS, image, endpoint_sets
+from detector import SHELLS, image, endpoint_sets, parent_image
 from ledger import DAY, connect, decode, encode, get, put
 
 TRIAL = 7 * DAY
@@ -23,6 +24,9 @@ CREATE TABLE IF NOT EXISTS observation(
     start INTEGER NOT NULL, seen INTEGER NOT NULL, peak REAL);
 CREATE INDEX IF NOT EXISTS recurrence ON observation(scope, start);
 CREATE INDEX IF NOT EXISTS instance ON observation(run, incident);
+CREATE TABLE IF NOT EXISTS workload(role TEXT NOT NULL, hour INTEGER NOT NULL, cpu REAL NOT NULL,
+    memory INTEGER, PRIMARY KEY(role,hour));
+CREATE INDEX IF NOT EXISTS oldest_workload ON workload(hour);
 CREATE TABLE IF NOT EXISTS decision(
     rev INTEGER PRIMARY KEY AUTOINCREMENT, incident INTEGER NOT NULL, scope TEXT NOT NULL,
     action TEXT NOT NULL, stamp INTEGER NOT NULL, expires INTEGER NOT NULL,
@@ -34,6 +38,66 @@ CREATE INDEX IF NOT EXISTS policies ON decision(scope,rev);
 
 def digest(value):
     return sha256(encode(value).encode("ascii")).hexdigest()
+
+
+def role(policy, key, parent, child, ancestor):
+    if not ancestor or not parent or not child["path"] or not ancestor["path"]:
+        return None
+    attributes = ("file_id", "account", "euid", "privilege")
+    for proc in (child, ancestor):
+        if (not proc.get("file_id") or not proc.get("privilege")
+                or (not proc.get("account") and proc.get("euid") is None)):
+            return None
+    return digest([policy, key, parent, [p.get(k) for p in (child, ancestor) for k in attributes]])
+
+
+def sample_workloads(detector, frame, policy, events):
+    """Diagnostic context only. Keep point samples from covered, non-escalated intervals."""
+    skip = {e.get("pid") for e in events if e.get("severity") in ("high", "suspicious")}
+    processes = {p["pid"]: p for p in frame["processes"]}
+    samples = {}
+    for ident, state in detector.previous.items():
+        pid, _, key, _ = ident
+        if pid in skip or "cpu_percent" not in state.metrics or len(key) > 512:
+            continue
+        p = processes[pid]
+        parent = parent_image(p, processes, frame["platform"])
+        if not parent or len(parent) > 512:
+            continue
+        key = role(policy, key, parent, p, processes.get(p["ppid"]))
+        if key:
+            cpu = round(state.metrics["cpu_percent"].value, 1)
+            rss = min(p["rss_bytes"] // 1048576, 2**40) if p.get("rss_bytes") is not None else None
+            if key not in samples or samples[key][0] < cpu:
+                samples[key] = (cpu, rss)
+        if len(samples) >= 512:
+            break
+    return samples
+
+
+def store_workloads(db, now, samples):
+    hour = now // 3600
+    db.executemany("""INSERT INTO workload VALUES(?,?,?,?) ON CONFLICT(role,hour)
+                     DO UPDATE SET cpu=excluded.cpu,memory=excluded.memory WHERE cpu<excluded.cpu""",
+                   ((key, hour, *values) for key, values in samples.items()))
+    db.execute("DELETE FROM workload WHERE hour<?", (hour - 719,))
+    extra = db.execute("SELECT count(*) FROM workload").fetchone()[0] - 32768
+    if extra > 0:
+        db.execute("DELETE FROM workload WHERE rowid IN (SELECT rowid FROM workload ORDER BY hour LIMIT ?)",
+                   (extra,))
+
+
+def typical(db, key, now):
+    rows = db.execute("SELECT hour,cpu,memory FROM workload WHERE role=? AND hour BETWEEN ? AND ?",
+                      (key, now//3600-719, now//3600)).fetchall()
+    if not rows:
+        return {}
+    cpu = [r["cpu"] for r in rows]
+    memory = [r["memory"] for r in rows if r["memory"] is not None]
+    center = median(cpu)
+    return dict(hours=len(rows), hours_utc=sorted({r["hour"] % 24 for r in rows}),
+                cpu_median=round(center, 1), cpu_mad=round(median(abs(x-center) for x in cpu), 1),
+                memory_mib_median=median(memory) if memory else None)
 
 
 def sensitive(path):
@@ -67,6 +131,8 @@ def bind(events, frame, policy, session, complete):
         run = digest([frame.get("boot_id"), p["pid"], p["start"]])
         scope = digest([policy, key, ancestor, p.get("account"), p["euid"], context, e["reasons"]])
         e.update(context=context, scope=scope, run=run, parent_start=(parent or {}).get("start"))
+        if len(key) <= 512 and len(ancestor) <= 512:
+            e["role"] = role(policy, key, ancestor, p, parent)
         if "sustained_cpu" in e["reasons"]:
             # A session never transfers to another process or across a service restart.
             e["scope"] = digest([scope, session, run])
@@ -163,6 +229,11 @@ def evaluate(db, row, now, state, revision, cache, issued=None):
         cache[scope] = (policy_for(db, scope), pattern(db, scope, now))
     policy, learned = cache[scope]
     info["learning"] = learned
+    if event.get("role"):
+        key = ("workload", event["role"])
+        if key not in cache:
+            cache[key] = typical(db, event["role"], now)
+        info["workload"] = cache[key]
     last = db.execute("""SELECT * FROM decision WHERE incident=? AND
                          action IN ('expected','defer','investigate','undo') ORDER BY rev DESC LIMIT 1""",
                       (number,)).fetchone()
