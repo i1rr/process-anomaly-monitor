@@ -75,6 +75,9 @@ if(BUILD_TESTING)
         add_test(NAME observer COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_monitor.py" "$<TARGET_FILE:process-anomaly-monitor>")
         set_tests_properties(observer PROPERTIES TIMEOUT 60)
+        add_test(NAME agent COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_agent.py" "$<TARGET_FILE:process-anomaly-monitor>")
+        set_tests_properties(agent PROPERTIES TIMEOUT 90)
         add_test(NAME notifications COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_notify.py")
         foreach(suite IN ITEMS ledger routes os_events behavior)

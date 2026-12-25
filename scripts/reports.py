@@ -1,0 +1,142 @@
+"""Local, script-free incident reports. All process-derived text is untrusted."""
+from datetime import datetime, timezone
+import html
+import json
+import time
+import unicodedata
+
+from ledger import atomic_write, entries, get
+
+CHECKS = {
+    "process": "Check the executable owner, parent and recent software changes.",
+    "network": "Compare listener and peer changes with the service configuration.",
+    "load": "Compare the sustained load with deployments, backups and scheduled jobs.",
+    "health": "Check service status, source permissions, free space and queue age.",
+}
+
+
+def stamp(when):
+    if when is None:
+        return "—"
+    return datetime.fromtimestamp(when, timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def inspect(db, now=None):
+    now = int(time.time()) if now is None else now
+    state = get(db, "health", {})
+    age = now - state.get("time", 0)
+    issues = list(state.get("warnings", []))
+    if not state.get("running"):
+        issues.append("Stopped")
+    elif age < -5 or age > max(120, state.get("interval", 5) * 3 + 60):
+        issues.append("Stale progress")
+    pending, oldest = db.execute("SELECT count(*),min(created) FROM pending").fetchone()
+    if pending and oldest < now - 300:
+        issues.append("Overdue deliveries")
+    missed = get(db, "undeliverable", 0)
+    if missed:
+        issues.append("Delivery capacity exceeded")
+    for name in ("webhook", "telegram", "email"):
+        if get(db, "failure." + name):
+            issues.append(name + " unavailable")
+    return {**state, "warnings": issues, "age": age, "pending": pending,
+            "oldest_pending": oldest, "unqueued": missed, "report_time": now,
+            "expired_by_size": get(db, "expired_by_size", 0)}
+
+
+def safe(value):
+    s = str(value)
+    return html.escape("".join(c if unicodedata.category(c)[0] != "C" else f"\\u{ord(c):04x}" for c in s))
+
+
+def describe(row):
+    e = row["evidence"]
+    reasons = e.get("reasons", []) or [row["event"]]
+    label = ", ".join(str(x).replace("_", " ") for x in reasons)
+    if row["event"] != "anomaly":
+        key = "health"
+    elif any(x in label for x in ("listener", "network", "peer")):
+        key = "network"
+    elif any(x in label for x in ("cpu", "thread", "growth", "memory", "shift")):
+        key = "load"
+    else:
+        key = "process"
+    return label[:1].upper() + label[1:], CHECKS[key]
+
+
+STYLE = """
+*{box-sizing:border-box}
+body{margin:0;background:#f3f6f8;color:#172c39;font:15px/1.55 system-ui,sans-serif}
+main{max-width:1120px;margin:0 auto;padding:32px 24px}
+header,.line,section{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+header{border-bottom:1px solid #cedbe1;padding-bottom:18px}
+header b,.tag,small{font-size:12px;font-weight:650;letter-spacing:.08em;text-transform:uppercase}
+header b{color:#146c63}h1{margin:28px 0 6px;font-size:30px;line-height:1.18;letter-spacing:-.025em}
+h2{font-size:20px;margin:27px 0 10px}time,.muted,small{color:#516977}
+aside{border-left:4px solid #15786d;background:#e4f4ee;padding:12px 16px;margin:18px 0}
+aside.warn{border-color:#c47618;background:#fff0d5;color:#6a3900}
+section{display:grid;grid-template-columns:repeat(auto-fit,minmax(138px,1fr))}
+section div,article{background:white;border:1px solid #d9e2e6;border-radius:10px;padding:16px 18px}
+section strong{font-size:26px;display:block;font-variant-numeric:tabular-nums}
+article{margin-bottom:10px;overflow-wrap:anywhere}article b{font-size:16px}
+.tag{display:inline-block;padding:3px 8px;background:#eaf1f7;color:#294d69;border-radius:5px;margin-right:10px}
+.high{background:#fde7e4;color:#a92f27}.suspicious{background:#fff0d5;color:#834005}
+code,pre{font:13px/1.65 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+code{display:block;margin:8px 0}pre{background:#f1f6f8;border-radius:6px;padding:14px}
+summary{cursor:pointer;color:#116b64;font-weight:600}details{margin-top:8px}
+footer{margin-top:30px;font-size:13px;color:#516977}
+@media print{article,section{break-inside:avoid}body{background:white}main{padding:0}}
+"""
+
+
+def render(db, limit=100, minimum="info", now=None):
+    s = inspect(db, now)
+    lines = ['<!doctype html><html lang="en"><head><meta charset="utf-8">',
+             '<meta http-equiv="Content-Security-Policy" content="default-src &#39;none&#39;; '
+             'style-src &#39;unsafe-inline&#39;; base-uri &#39;none&#39;; form-action &#39;none&#39;">',
+             '<meta name="viewport" content="width=device-width, initial-scale=1">',
+             '<title>Process Anomaly Monitor · Incident report</title><style>', STYLE,
+             '</style></head><body><main><header><b>Process Anomaly Monitor</b>',
+             f'<time>Generated {stamp(s["report_time"])} UTC</time></header>',
+             '<h1>Activity report</h1>',
+             f'<span class="muted">Last checkpoint {stamp(s.get("time"))} UTC · ',
+             f'{safe(s.get("mode", "No baseline"))} · {safe(s.get("source", "Snapshots"))}</span>']
+    if s["warnings"]:
+        lines.append('<aside class="warn"><b>Needs attention</b> &nbsp; ' +
+                     " · ".join(map(safe, s["warnings"])) + '</aside>')
+    else:
+        lines.append('<aside>Monitoring was active at report time.</aside>')
+    urgent = db.execute("SELECT count(*) FROM incident WHERE severity='high' AND last>=?",
+                        (s["report_time"] - 86400,)).fetchone()[0]
+    lines.append('<section>')
+    for title, number in (("Visible", s.get("visible", 0)), ("Limited paths", s.get("limited", 0)),
+                          ("Skipped", s.get("skipped", 0)), ("High · 24 h", urgent),
+                          ("Pending sends", s["pending"])):
+        lines.append(f'<div><small>{title}</small><strong>{safe(number)}</strong></div>')
+    lines.append('</section><details><summary>Coverage and delivery</summary><pre>' +
+                 safe(json.dumps(s, indent=2, sort_keys=True)) + '</pre></details>')
+    lines.append('<h2>Recent incidents</h2>')
+    count = 0
+    for row in entries(db, limit, minimum):
+        count += 1
+        e = row["evidence"]
+        title, check = describe(row)
+        sev = safe(row["severity"])
+        lines += ['<article><div class="line">',
+                  f'<div><span class="tag {sev}">{sev}</span><b>{safe(title)}</b></div>',
+                  f'<time>{stamp(row["last"])} · {row["hits"]} observations</time></div>',
+                  '<code><bdi>' + safe(e.get("image", e.get("reason", ""))) + '</bdi></code>',
+                  '<span class="muted">' + safe(check) + '</span>',
+                  f'<details><summary>Evidence · #{row["id"]}</summary>',
+                  f'<p>First observed {stamp(row["first"])} UTC</p>',
+                  '<pre>' + safe(json.dumps(e, indent=2, sort_keys=True)) + '</pre></details></article>']
+    if not count:
+        lines.append('<article>No incidents match this filter.</article>')
+    lines.append(f'<footer>Showing up to {limit} incidents · UTC · Local snapshot at generation time. '
+                 'Reload the file for updates. Limited visibility can hide activity. '
+                 'Treat this report as private.</footer></main></body></html>')
+    return "".join(lines).encode("utf-8")
+
+
+def publish(root, db, limit=100, minimum="info"):
+    atomic_write(root / "report.html", render(db, limit, minimum))

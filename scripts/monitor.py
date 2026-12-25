@@ -70,11 +70,12 @@ def read_frames(stream, mailbox, stopped):
 
 
 @contextmanager
-def snapshots(cmd, timeout):
+def snapshots(cmd, timeout, *, tick=None):
     mailbox = queue.Queue(maxsize=2)
     stopped = threading.Event()
     # Suppress untrusted SSH banners and process output on the observer's terminal.
-    env = {k: v for k, v in os.environ.items() if not k.startswith("MONITOR_NTFY_")}
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(("MONITOR_", "PAM_", "WATCHDOG_", "NOTIFY_SOCKET"))}
     with subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL) as child:
         reader = threading.Thread(target=read_frames, args=(child.stdout, mailbox, stopped), daemon=True)
@@ -82,10 +83,18 @@ def snapshots(cmd, timeout):
 
         def receive():
             while True:
-                try:
-                    line = mailbox.get(timeout=timeout)
-                except queue.Empty as error:
-                    raise TimeoutError("snapshot deadline missed") from error
+                deadline = time.monotonic() + timeout
+                while True:
+                    if tick and tick():
+                        return
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise TimeoutError("snapshot deadline missed")
+                    try:
+                        line = mailbox.get(timeout=min(remaining, 0.25) if tick else remaining)
+                        break
+                    except queue.Empty:
+                        continue
                 if line is None:
                     raise EOFError("collector stopped or frame incomplete")
                 try:
@@ -108,7 +117,8 @@ def snapshots(cmd, timeout):
 
 def private_file(path):
     info = path.lstat()
-    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or
+            getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
         raise ValueError("state must be a regular file without links")
     if os.name == "posix" and (info.st_uid != os.getuid() or info.st_mode & 0o077):
         raise ValueError("state files must be private to the observer account (mode 600)")

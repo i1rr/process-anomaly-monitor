@@ -47,3 +47,11 @@ __pycache__/
 *.baseline.json
 *.jsonl*
 .env
+*.sqlite3*
+routes.json
+report.html
+candidate.json
+baseline.json
+previous.json
+approval.json
+/.process-anomaly-monitor/

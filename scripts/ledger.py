@@ -102,7 +102,8 @@ def decode(value):
 
 def identity(event):
     # Count repeat observations across respawns without retaining long identity text.
-    keys = ("event", "image", "parent", "account", "euid", "reasons", "reason", "source", "severity")
+    keys = ("event", "image", "parent", "account", "euid", "reasons", "reason", "source",
+            "severity", "remote_id")
     return hashlib.sha256(encode([event.get(k) for k in keys]).encode()).hexdigest()
 
 
@@ -123,13 +124,18 @@ def details(event):
 def compact(events):
     groups = {}
     omitted = 0
+    anomalies = 0
     for event in events:
         key = identity(event)
         count = min(max(event.get("count", 1), 1), 2**31)
+        if event["event"] in ("detection_overflow", "incident_overflow"):
+            count = event.get("omitted", count)
         if key in groups:
             groups[key][1] += count
-        elif len(groups) < MAX_BATCH:
+        elif ((event["event"] == "anomaly" and anomalies < MAX_BATCH) or
+              (event["event"] != "anomaly" and len(groups) - anomalies < 16)):
             groups[key] = [event, count]
+            anomalies += int(event["event"] == "anomaly")
         else:
             omitted += count
     if omitted:
@@ -215,6 +221,9 @@ class Ledger:
         self.db = connect(root)
         self.channels = tuple(channels)
         self.cleanup_due = 0
+        if not get(self.db, "stream"):
+            with self.db:
+                put(self.db, "stream", secrets.token_hex(16))
 
     def close(self):
         self.db.close()

@@ -1,0 +1,202 @@
+"""Process Anomaly Monitor. Local reports and optional outbound summary delivery."""
+
+import argparse
+from contextlib import closing
+import hashlib
+import json
+import os
+from pathlib import Path
+import socket
+import sqlite3
+import sys
+import time
+
+# Service and embedded runtimes run isolated, without the caller's search path.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from detector import new_baseline, validate_baseline
+from ledger import (RANK, atomic_write, connect, decode, encode, entries, private_dir,
+                    read_private, single_writer)
+from monitor import MAX_BASELINE, command, learn, snapshots
+from reports import describe, inspect, publish, stamp
+from runtime import run
+
+VERSION = "1.0.0-rc.1"
+PLATFORM = "windows" if os.name == "nt" else "linux"
+SOURCE = "local:" + socket.gethostname()
+
+
+def load(root, filename):
+    raw = read_private(root / filename, MAX_BASELINE)
+    base = decode(raw.decode("utf-8"))
+    validate_baseline(base, SOURCE)
+    if base["platform"] != PLATFORM:
+        raise ValueError("baseline platform mismatch")
+    return raw, base
+
+
+def active(root):
+    if not (root / "baseline.json").exists() and not (root / "baseline.json").is_symlink():
+        return new_baseline(SOURCE, PLATFORM), "Inventory only"
+    raw, base = load(root, "baseline.json")
+    return base, "Approved " + hashlib.sha256(raw).hexdigest()[:12]
+
+
+def candidate(args):
+    root = args.state
+    private_dir(root, create=True)
+    if args.action == "learn":
+        with single_writer(root / "learning"):
+            target = root / "candidate.json"
+            if target.exists():
+                raise ValueError("candidate exists, review or archive it first")
+            with snapshots(command(str(args.collector.absolute()), None, args.interval),
+                           max(15, 3 * args.interval)) as stream:
+                learn(stream, SOURCE, args.samples, target, lambda _: None)
+        print("Candidate saved. Run review before approval.")
+        return
+    raw, base = load(root, "candidate.json")
+    digest = hashlib.sha256(raw).hexdigest()
+    old, _ = active(root)
+    if args.action == "review":
+        keys = sorted(set(old["profiles"]) | set(base["profiles"]))
+        for k in keys:
+            before, after = old["profiles"].get(k), base["profiles"].get(k)
+            if before != after:
+                print(encode({"image": k, "before": before, "after": after}))
+        print(encode({"samples": base["samples"], "profiles": len(base["profiles"]),
+                      "min_resolved": base["min_resolved"], "sha256": digest}))
+        return
+    if digest != args.digest or not args.reason.strip() or len(args.reason) > 256:
+        raise ValueError("review the candidate digest and supply a brief approval reason")
+    with single_writer(root / "learning"):
+        if raw != read_private(root / "candidate.json", MAX_BASELINE):
+            raise ValueError("candidate changed")
+        target = root / "baseline.json"
+        before = None
+        if target.exists():
+            data, _ = load(root, "baseline.json")
+            before = hashlib.sha256(data).hexdigest()
+            atomic_write(root / "previous.json", data)
+        atomic_write(root / "approval.json", encode({
+            "sha256": digest, "previous": before, "reason": args.reason,
+            "approved": int(time.time())}).encode())
+        atomic_write(target, raw)
+        (root / "candidate.json").unlink()
+    print("Baseline approved. Restart the service to apply it.")
+
+
+def read_report(args):
+    with closing(connect(args.state, readonly=True)) as db:
+        db.execute("BEGIN")
+        status = inspect(db)
+        if args.action == "status":
+            print(encode(status))
+            return 1 if status["warnings"] else 0
+        if args.format == "html":
+            publish(args.state, db, args.limit, args.minimum)
+            print(args.state / "report.html")
+        else:
+            data = list(entries(db, args.limit, args.minimum))
+            if args.format == "json":
+                print(encode({"health": status, "incidents": data}))
+            else:
+                print(encode(status))
+                for row in data:
+                    title, _ = describe(row)
+                    print(stamp(row["last"]), row["severity"], title, "x" + str(row["hits"]),
+                          json.dumps(row["evidence"].get("image", "")))
+    return 0
+
+
+def parser():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--version", action="version", version=VERSION)
+    commands = p.add_subparsers(dest="action", required=True)
+    root = Path(__file__).resolve().parents[1]
+    binary = "process-anomaly-monitor" + (".exe" if os.name == "nt" else "")
+    for name, desc in [
+            ("run", "Run locally, with optional delivery."),
+            ("learn", "Collect a new candidate without replacing the active baseline."),
+            ("review", "Show candidate changes and the digest needed for approval."),
+            ("approve", "Approve the exact reviewed candidate."),
+            ("observe", "Check another agent over SSH using a separate state directory."),
+            ("export", "Emit a redacted journal page for an independent observer."),
+            ("status", "Check the last durable checkpoint."),
+            ("report", "Read recent incidents from local storage.")]:
+        sub = commands.add_parser(name, help=desc)
+        sub.add_argument("--state", type=Path, default=Path.home() / ".process-anomaly-monitor")
+        if name in ("run", "learn"):
+            sub.add_argument("--collector", type=Path, default=root / binary)
+            sub.add_argument("--interval", type=int, default=5, metavar="SECONDS")
+        if name == "run":
+            sub.add_argument("--events", help="windows or audit:/absolute/file")
+            sub.add_argument("--once", action="store_true")
+        if name in ("run", "observe"):
+            sub.add_argument("--routes", type=Path, help="Private delivery settings JSON")
+        if name == "observe":
+            sub.add_argument("--ssh", required=True)
+            sub.add_argument("--remote", default="process-monitor")
+        if name == "export":
+            sub.add_argument("--after", type=int, default=0)
+        if name == "learn":
+            sub.add_argument("--samples", type=int, default=60)
+        if name == "approve":
+            sub.add_argument("--digest", required=True)
+            sub.add_argument("--reason", required=True)
+        if name == "report":
+            sub.add_argument("--limit", default=100, type=int)
+            sub.add_argument("--minimum", choices=RANK, default="info")
+            sub.add_argument("--format", choices=("text", "json", "html"), default="text")
+    return p
+
+
+def main():
+    if os.name == "posix":
+        os.umask(0o077)
+    p = parser()
+    args = p.parse_args()
+    if not 1 <= getattr(args, "interval", 1) <= 15:
+        p.error("choose a sample interval between 1 and 15 seconds")
+    if not 4 <= getattr(args, "samples", 4) <= 4_000_000:
+        p.error("choose 4 to 4,000,000 learning samples")
+    if not 1 <= getattr(args, "limit", 1) <= 1000:
+        p.error("choose 1 to 1000 incidents")
+    if args.action in ("learn", "review", "approve"):
+        return candidate(args)
+    if args.action == "observe":
+        from witness import observe
+        return observe(args)
+    if args.action == "export":
+        from witness import export
+        if not 0 <= args.after < 2**63:
+            p.error("invalid cursor")
+        print(encode(export(args.state, args.after)))
+        return 0
+    if args.action == "run":
+        private_dir(args.state, create=True)
+        return run(args, *active(args.state))
+    return read_report(args)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(130)
+    except (OSError, EOFError, RuntimeError, ValueError, sqlite3.Error, RecursionError, OverflowError) as error:
+        # Avoid dumping raw untrusted frames, settings, process details or secret URLs.
+        if isinstance(error, FileNotFoundError):
+            hint = "Check the collector, state, candidate and configuration paths."
+        elif isinstance(error, sqlite3.Error):
+            hint = "Check storage, database integrity and permissions. Preserve the original database."
+        elif type(error) in (ValueError, RuntimeError) and error.__traceback__:
+            tb = error.__traceback__
+            while tb.tb_next:
+                tb = tb.tb_next
+            hint = (str(error) if Path(tb.tb_frame.f_code.co_filename).parent == Path(__file__).parent
+                    else "Invalid input or configuration.")
+        else:
+            hint = "Check service logs, state permissions, configuration and available space."
+        print(f"Monitor failed ({type(error).__name__}). {hint}", file=sys.stderr)
+        sys.exit(1)

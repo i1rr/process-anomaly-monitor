@@ -1,0 +1,291 @@
+"""Service loop, source reconciliation, health reporting and bounded incident batching."""
+from collections import OrderedDict, deque
+import ctypes
+import hashlib
+import os
+import signal
+import socket
+import threading
+import time
+
+from detector import Detector, HIGH, image, reasons_for, short_label
+from ledger import Ledger, get, identity, MAX_BATCH, single_writer
+from monitor import command, snapshots
+from os_events import EventSource
+from reports import publish
+from routes import Delivery, config
+
+
+class Supervisor:
+    def __init__(self):
+        self.shutdown = threading.Event()
+        self.ready = False
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            signal.signal(sig, lambda *_: self.shutdown.set())
+        self.stop_event = self.health_event = None
+        if os.name == "nt" and "PAM_STOP_HANDLE" in os.environ:
+            ctypes.windll.kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+            ctypes.windll.kernel32.SetEvent.argtypes = [ctypes.c_void_p]
+            self.stop_event = ctypes.c_void_p(int(os.environ.pop("PAM_STOP_HANDLE")))
+            self.health_event = ctypes.c_void_p(int(os.environ.pop("PAM_HEALTH_HANDLE")))
+
+    def stopping(self):
+        if self.stop_event and ctypes.windll.kernel32.WaitForSingleObject(self.stop_event, 0) == 0:
+            self.shutdown.set()
+        return self.shutdown.is_set()
+
+    def progress(self):
+        if self.health_event:
+            if not ctypes.windll.kernel32.SetEvent(self.health_event):
+                raise RuntimeError("failed to signal service supervisor")
+        address = os.environ.get("NOTIFY_SOCKET") if os.name == "posix" else None
+        if address:
+            if address.startswith("@"):
+                address = "\0" + address[1:]
+            with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
+                sock.settimeout(1)
+                sock.sendto(b"WATCHDOG=1" if self.ready else b"READY=1\nWATCHDOG=1", address)
+        self.ready = True
+
+
+class EventRules:
+    def __init__(self, base):
+        self.base = base
+        self.launches = OrderedDict()
+
+    def evaluate(self, record):
+        if record["event"] == "event_source_gap":
+            self.launches.clear()
+            return record
+        platform = self.base["platform"]
+        proc = dict(record, path=record["image"], name=record["image"])
+        key = image(proc, platform)
+        pid, now = proc["pid"], proc["event_ms"]
+        parent = record.get("parent")
+        if parent and platform == "windows":
+            parent = parent.replace("\\", "/").casefold()
+        if record["event"] == "process_exit":
+            return None
+        # Do not infer a parent from a bare PID. Event feeds can miss PID reuse.
+        label = short_label(key)
+        history = self.launches.setdefault(label, deque(maxlen=128))
+        self.launches.move_to_end(label)
+        if len(self.launches) > 4096:
+            self.launches.popitem(last=False)
+        if history and history[-1] > now:
+            history.clear()
+        while history and history[0] < now - 10000:
+            history.popleft()
+        history.append(now)
+        profile = self.base["profiles"].get(key)
+        reasons = reasons_for(proc, key, parent, profile, 0, platform)
+        reference = (profile or {}).get("stats", {}).get("starts_60s", {}).get("p90", 0)
+        if len(history) >= max(10, 3 * reference):
+            reasons.append("launch_burst")
+        if not reasons:
+            return None
+        return {"event": "anomaly", "source": "process_event", "reasons": reasons,
+                "severity": "high" if HIGH.intersection(reasons) else "review",
+                "euid": proc.get("euid"), "account": proc.get("account"),
+                "pid": pid, "image": label, "parent": short_label(parent),
+                "event_ms": now, "record_id": record["record_id"], "starts_10s": len(history)}
+
+
+class Service:
+    def __init__(self, args, base, mode, supervisor, ledger, delivery):
+        self.args = args
+        self.detector = Detector(base)
+        self.event_rules = EventRules(base)
+        self.supervisor, self.log, self.delivery = supervisor, ledger, delivery
+        self.feed = EventSource(args.events) if args.events else None
+        self.feed_key = hashlib.sha256((args.events or "").encode()).hexdigest()
+        self.cursor = (get(ledger.db, "cursor") if self.feed and
+                       get(ledger.db, "source_id") == self.feed_key else None)
+        self.next_poll = self.next_health = self.next_delivery = 0
+        self.next_report = self.next_flush = 0
+        self.last_sample = None
+        self.feed_failed = False
+        self.feed_gap = 0
+        self.progress = 0
+        self.pending, self.recent = {}, set()
+        self.health = {"running": True, "interval": args.interval, "mode": mode,
+                       "source": args.events.split(":")[0] if self.feed else "Snapshots only",
+                       "channels": sorted(delivery.routes), "starts": 0, "exits": 0}
+        self.offline, self.valid_frames = False, 0
+        self.last_clock = time.time() - time.monotonic()
+
+    def record(self, events, now, changes=None):
+        if self.log.record(events, changes, now):
+            self.next_report = min(self.next_report, time.monotonic() + 2)
+
+    def poll_events(self, now, tick):
+        if not self.feed or tick < self.next_poll:
+            return
+        self.next_poll = tick + 1
+        try:
+            rows, cursor = self.feed.poll(self.cursor)
+        except (OSError, ValueError):
+            if not self.feed_failed:
+                self.record([{"event": "source_offline", "severity": "high"}], now)
+                self.next_health = 0
+            self.feed_failed = True
+            self.next_poll = tick + 30
+            return
+        events = []
+        if self.feed_failed:
+            self.feed_failed = False
+            self.next_health = 0
+            events.append({"event": "source_restored", "severity": "info"})
+        for row in rows:
+            kind = row["event"]
+            if kind == "event_source_gap":
+                self.feed_gap = tick + 120
+            else:
+                self.health["starts" if kind == "process_start" else "exits"] += 1
+            result = self.event_rules.evaluate(row)
+            if result:
+                events.append(result)
+        if events or cursor != self.cursor:
+            self.record(events, now, {"cursor": cursor, "source_id": self.feed_key})
+            self.cursor = cursor
+
+    def tick(self):
+        if self.supervisor.stopping():
+            return True
+        now, tick = int(time.time()), time.monotonic()
+        self.poll_events(now, tick)
+        if tick >= self.next_delivery:
+            self.delivery.tick(self.log, now)
+            self.next_delivery = tick + 1
+        if tick >= self.next_report and self.last_sample:
+            publish(self.args.state, self.log.db)
+            self.next_report = tick + 60
+        return False
+
+    def accept(self, frame):
+        now, tick = int(time.time()), time.monotonic()
+        events = self.detector.process(frame)
+        offset = time.time() - tick
+        if abs(offset - self.last_clock) > 30:
+            events.append({"event": "clock_change", "severity": "high"})
+            self.next_health = 0
+        self.last_clock = offset
+        self.valid_frames += 1
+        if self.offline and self.valid_frames >= 2:
+            self.offline = False
+            self.next_health = 0
+            events.append({"event": "monitor_restored", "severity": "info"})
+        self.last_sample = tick
+        self.progress += 1
+        rows = frame["processes"]
+        warnings = []
+        if not self.detector.base["samples"]:
+            warnings.append("No approved baseline")
+        if self.offline:
+            warnings.append("Recovering")
+        if self.feed_failed:
+            warnings.append("Process event source offline")
+        if tick < self.feed_gap:
+            warnings.append("Recent event source gap")
+        if frame.get("truncated"):
+            warnings.append("Snapshot truncated")
+        if frame.get("net_limited"):
+            warnings.append("Network coverage limited")
+        if any(e["event"] in ("visibility_drop", "coverage_gap", "detection_overflow") for e in events):
+            warnings.append("Coverage gap")
+        if any(now - start > 60 for start in self.delivery.busy.values()):
+            warnings.append("Delivery worker delayed")
+        update = {}
+        if tick >= self.next_health or warnings != self.health.get("warnings"):
+            self.health.update(time=now, visible=len(rows), skipped=frame["skipped"],
+                               limited=sum(not p["path"] for p in rows),
+                               network_visible=sum(p.get("peers") is not None for p in rows),
+                               file_identity_visible=sum(p.get("file_id") is not None for p in rows),
+                               progress=self.progress, warnings=warnings, running=True)
+            update["health"] = self.health
+            self.next_health = tick + 60
+            self.next_report = 0
+        # Store the first occurrence immediately. Fold recurring observations into minute totals.
+        flush = []
+        if tick >= self.next_flush:
+            if self.pending:
+                self.record(self.pending.values(), now)
+            self.pending.clear()
+            self.recent.clear()
+            self.next_flush = tick + 60
+        for event in events:
+            key = identity(event)
+            if key not in self.recent or len(self.pending) >= MAX_BATCH:
+                flush.append(event)
+                if len(self.recent) < MAX_BATCH:
+                    self.recent.add(key)
+            else:
+                count = self.pending.get(key, {}).get("count", 0)
+                if event["event"] == "detection_overflow":
+                    count = self.pending.get(key, {}).get("omitted", 0)
+                    self.pending[key] = dict(event, omitted=count + event["omitted"])
+                else:
+                    self.pending[key] = dict(event, count=count + 1)
+        if flush or update:
+            self.record(flush, now, update)
+        self.supervisor.progress()
+
+    def run(self):
+        delay = 1
+        cmd = command(str(self.args.collector.absolute()), None, self.args.interval)
+        prev = get(self.log.db, "health")
+        events = [{"event": "monitor_started", "severity": "info"}]
+        if prev and prev.get("running"):
+            events.append({"event": "restart_gap", "severity": "high", "last_progress": prev["time"]})
+        self.record(events, int(time.time()))
+        while not self.supervisor.stopping():
+            try:
+                with snapshots(cmd, max(15, 3*self.args.interval), tick=self.tick) as stream:
+                    for frame in stream:
+                        self.accept(frame)
+                        delay = 1
+                        if self.args.once:
+                            return 0
+            except (EOFError, OSError, ValueError) as exc:
+                if isinstance(exc, OSError) and exc.errno is not None:
+                    raise
+                self.detector.reset()
+                self.valid_frames = 0
+                self.next_health = 0
+                if not self.offline:
+                    self.offline = True
+                    self.health.update(time=int(time.time()), warnings=["Collector offline"])
+                    self.record([{"event": "monitor_offline", "severity": "high",
+                                  "reason": type(exc).__name__}], int(time.time()), {"health": self.health})
+                    publish(self.args.state, self.log.db)
+                if self.args.once:
+                    return 1
+                end = time.monotonic() + delay
+                while time.monotonic() < end and not self.tick():
+                    time.sleep(0.25)
+                delay = min(delay * 2, 30)
+        return 0
+
+    def shutdown(self):
+        if self.feed:
+            self.feed.close()
+        now = int(time.time())
+        self.delivery.tick(self.log, now, stopping=True)
+        self.health.update(running=False, time=now)
+        self.record(list(self.pending.values()), now, {"health": self.health})
+        publish(self.args.state, self.log.db)
+
+
+def run(args, base, mode):
+    label, routes = config(args.routes)
+    with single_writer(args.state):
+        log = Ledger(args.state, routes)
+        try:
+            if get(log.db, "target"):
+                raise ValueError("an independent observer requires a separate state directory")
+            service = Service(args, base, mode, Supervisor(), log, Delivery(label, routes))
+            rc = service.run()
+            service.shutdown()
+            return rc
+        finally:
+            log.close()
