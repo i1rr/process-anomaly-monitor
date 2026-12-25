@@ -427,7 +427,7 @@ internal sealed class Review : Form
         if (family == null) related.Text = r.related > 1 ? "Show related (" + r.related + ")" : "Show related";
         title.Text = r.program + "   /   " + r.host + " #" + r.number;
         summary.Text = (r.Count > 1 ? "Latest of " + r.Count + " occurrences. " : "") + r.signals;
-        if (r.separate > 0) summary.Text = r.separate + " distinct runs. Individual review only.";
+        if (r.separate > 0) summary.Text = r.separate + " distinct runs. This decision covers only #" + r.number + ".";
         if (r.repeats > 0) {
             summary.Text = (r.actions.Contains("batch") ? "Review " + r.repeats + " matches. " :
                             "Review the first example individually. ") + r.signals;
@@ -619,6 +619,10 @@ internal sealed class Review : Form
                 if (String.IsNullOrEmpty(check.prompt) || !check.prompt.Contains("exact matches"))
                     throw new InvalidOperationException();
             }
+            mode.SelectedIndex = 5;
+            if (rows.Count != pages.Values.Sum(p => p.items.Count(r => r.separate > 0)) ||
+                rows.Any(r => r.actions.Any(a => a != "expected" && a != "investigate" && a != "undo")))
+                throw new InvalidOperationException();
             using (var output = new StreamWriter(Console.OpenStandardOutput())) {
                 output.WriteLine("Repeat groups {0}, ready for preview {1}", matched, ready != null);
                 output.WriteLine("Local ms {0}, remote ms {1}, search ms {2}, rows {3}, occurrences {4}",

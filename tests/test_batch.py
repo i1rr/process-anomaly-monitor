@@ -123,7 +123,7 @@ class Batches(unittest.TestCase):
         with self.assertRaises(ValueError):
             r.decide(self.root, request, self.t)
 
-    def test_incomplete_evidence_visible_without_batch_or_actions(self):
+    def test_incomplete_evidence_visible_with_one_occurrence_only(self):
         for i in range(1, 5):
             self.add(i, change=dict(peers=None))
         result = inbox.list_local(self.root, include_repeats=True)
@@ -132,8 +132,28 @@ class Batches(unittest.TestCase):
         item = inbox.presentation("Local", row, True)
         self.assertEqual(item["separate"], 4)
         self.assertEqual(item["score"], "4/5")
-        self.assertEqual(item["actions"], [])
+        self.assertEqual(item["actions"], ["expected","investigate"])
+        self.assertEqual(inbox.presentation("Local", row, False)["actions"], [])
         self.assertIn("[-] Observed empty socket set",inbox.presentation("Local", row, False, detail=True))
+        fetch = lambda: inbox.list_local(self.root, include_repeats=True)
+        box = inbox.Inbox({"Local":(fetch, lambda req:r.decide(self.root,req))},self.root/"disabled.json")
+        first, = [x for x in box.refresh()["items"] if x["separate"]]
+        with self.assertRaises(ValueError):
+            box.handle(dict(op="decide",key=first["key"],action="batch",reason="no"))
+        box.handle(dict(op="decide",key=first["key"],action="expected",reason="one only"))
+        second, = [x for x in box.refresh()["items"] if x["separate"]]
+        self.assertEqual((first["number"], second["number"]), (1, 2))
+        self.assertEqual([entry["incident"] for entry in r.history(self.db)], [1])
+
+    def test_small_sensitive_context_ahead_of_louder_partial_contexts(self):
+        for i in range(1, 6):
+            self.add(i, change={"peers":None})
+        for i in range(6, 9):
+            self.add(i, change={"path":"/opt/.tmp-tools/browser"})
+        with patch.object(r, "BATCH_GROUPS", 1):
+            row, = r.incomplete_rows(self.db, self.t, [])
+            self.assertEqual(row["separate"], 3)
+            self.assertIn("temporary location",inbox.presentation("Local",row,True,detail=True))
 
     def test_isolation_and_temporary_tools_stay_manual(self):
         for name in ("unknown", "docker pid:[5] mnt:[1] net:[2]", "isolated pid:[3] mnt:[1] net:[2]"):

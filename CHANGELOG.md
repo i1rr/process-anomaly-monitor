@@ -4,7 +4,7 @@
 
 - Added a separate opt-in Linux descriptor reader mode with a directory-only seccomp worker. The main service keeps its empty capability set. Sampling isolates network tables and executable evidence by namespace.
 - Verify local file and parent identities against a private SHA-256 reference list. Recheck files before repeat confirmations. Browser test tools, container workloads and incomplete evidence stay individual.
-- Count distinct runs in repeat previews and fold unchanged routine observations across short agent restarts. Show five evidence checks and a read-only **Individual only** view.
+- Count distinct runs in repeat previews and fold unchanged routine observations across short agent restarts. Show five evidence checks and an **Individual only** view for one decision at a time.
 
 ## 1.0.0-rc.8 · December 2026
 

@@ -518,14 +518,20 @@ def repeat_rows(db, now, *, scope=None, issued=None):
 
 
 def incomplete_rows(db, now, repeats):
-    """A separate, read-only sample of repeated contexts outside the ordinary page."""
+    """Select one open example per context, including those beyond the ordinary page."""
     active = {r["evidence"]["scope"] for r in repeats}
     result = []
-    for r in db.execute("""SELECT i.*, o.scope, count(DISTINCT o.run) AS runs, max(i.id) AS latest
-            FROM incident i JOIN observation o ON o.incident=i.id
-            WHERE i.kind='anomaly' AND i.severity='review' AND i.first BETWEEN ? AND ?
-            GROUP BY o.scope HAVING count(DISTINCT o.run)>=2
-            ORDER BY runs DESC, latest DESC LIMIT ?""", (now-DAY, now, 2*BATCH_GROUPS)):
+    # Preserve small groups with complete collector evidence ahead of noisy
+    # partial contexts. Count all runs but offer only the first open ID.
+    for r in db.execute("""WITH contexts AS (
+              SELECT o.scope, count(DISTINCT o.run) AS runs, max(o.eligible='remember') AS covered,
+                  min(CASE WHEN d.action IS NULL OR d.action='undo' THEN i.id END) AS example
+              FROM incident i JOIN observation o ON o.incident=i.id
+              LEFT JOIN decision d ON d.rev=(SELECT max(rev) FROM decision WHERE incident=i.id)
+              WHERE i.kind='anomaly' AND i.severity='review' AND i.first BETWEEN ? AND ?
+              GROUP BY o.scope HAVING count(DISTINCT o.run)>=2)
+            SELECT i.*, c.scope, c.runs FROM contexts c JOIN incident i ON i.id=c.example
+            ORDER BY c.covered DESC, c.runs DESC, c.example LIMIT ?""", (now-DAY, now, 2*BATCH_GROUPS)):
         if r["scope"] in active:
             continue
         e = decode(r["body"])

@@ -14,7 +14,7 @@ For a per-user installation run `process-monitor inbox` directly. The foreground
 
 ## Repeat review
 
-The Evidence column counts five requirements. Select an item for sample coverage, child and parent file identities, ordinary account and privilege, observed socket state and package checks. A full count cannot authorize a decision. Use **Individual only** to see up to 80 other recurring routine contexts per host, including those outside the normal page. These are read-only examples. The CLI prints them with `inbox --repeats`.
+The Evidence column counts five requirements. Select an item for sample coverage, child and parent file identities, ordinary account and privilege, observed socket state and package checks. A full count cannot authorize a decision. Use **Individual only** to see up to 80 other recurring routine contexts per host, including those outside the normal page. Each row offers one open incident. Confirming it applies only to that ID. The next open ID appears after refresh. The CLI prints them with `inbox --repeats`.
 
 One row per distinct process run can enter a preview. If the same run appears in multiple old incidents, earlier decisions on that run exclude its other entries. No historical records are deleted or silently approved. A new monitor episode can add samples to an unchanged, recent, undecided routine incident. Changes in identity, scope, parent start, higher severity or a review keep new episodes separate.
 

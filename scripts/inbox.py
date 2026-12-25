@@ -98,7 +98,7 @@ def presentation(host, row, writable, *, detail=False):
     if type(separate) is not int or not 0 <= separate <= 32768:
         raise ValueError("invalid distinct count")
     if separate:
-        actions = []
+        actions = [k for k in actions if k in ("expected", "investigate", "undo")]
     score, checks = coverage(event, review)
     if row["event"] != "anomaly":
         score = "-"
@@ -121,7 +121,7 @@ def presentation(host, row, writable, *, detail=False):
     if row["event"] == "anomaly":
         lines[2:2] = ["", *checks]
     if separate:
-        lines[0:0] = [f"{separate} distinct runs. Read-only example from the last day.", ""]
+        lines[0:0] = [f"{separate} distinct runs. A decision applies only to #{number}.", ""]
     if learned:
         lines += ["", f"Matching runs   {int(learned['runs'])}     Days observed (UTC)   {int(learned['days'])}",
                   "A previous run was reviewed." if learned.get("reviewed_example") else
@@ -200,7 +200,7 @@ class Inbox:
                 normal = len(rows)
                 rows.extend(extras)
                 for extra in separate:
-                    entry = presentation(host, extra, False)
+                    entry = presentation(host, extra, bool(submit))
                     if entry["separate"] < 2 or entry["repeats"]:
                         raise ValueError("invalid evidence page")
                     entry["key"] += "/separate"
