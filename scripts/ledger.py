@@ -260,11 +260,25 @@ class Ledger:
                 seen = event.get("observed_at", now)
                 last = db.execute("SELECT id,last FROM incident WHERE fingerprint=? ORDER BY id DESC LIMIT 1",
                                   (key,)).fetchone()
+                # Do not reopen an unchanged, undecided routine process solely
+                # because the agent restarted. Never bridge a change or decision.
+                if (not last and event.get("eligible") == "remember" and event.get("run")
+                        and event.get("severity") == "review"):
+                    prior = db.execute("""SELECT i.id,i.last,i.body FROM observation o
+                        JOIN incident i ON i.id=o.incident WHERE o.run=?
+                        ORDER BY i.id DESC LIMIT 1""", (event["run"],)).fetchone()
+                    if prior and 0 <= seen - prior["last"] < COOLDOWN and not db.execute(
+                            "SELECT 1 FROM decision WHERE incident=?", (prior["id"],)).fetchone():
+                        other = decode(prior["body"])
+                        if (other.get("eligible") == "remember" and other.get("scope") == event.get("scope")
+                                and other.get("parent_start") == event.get("parent_start")
+                                and other.get("severity") == "review" and not other.get("details_truncated")):
+                            last = prior
                 data = details(event)
                 transition = event["event"].endswith(("_offline", "_restored", "_started"))
                 if last and not transition and 0 <= seen - last["last"] < COOLDOWN:
-                    db.execute("UPDATE incident SET last=?,hits=hits+?,body=? WHERE id=?",
-                               (seen, count, data, last["id"]))
+                    db.execute("UPDATE incident SET last=?,hits=hits+?,body=?,fingerprint=? WHERE id=?",
+                               (seen, count, data, key, last["id"]))
                     track(db, last["id"], event, seen)
                     continue
                 severity = event.get("severity", "info")

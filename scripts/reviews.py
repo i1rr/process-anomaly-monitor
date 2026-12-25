@@ -9,6 +9,7 @@ import unicodedata
 
 from detector import SHELLS, image, endpoint_sets, parent_image
 from ledger import DAY, connect, decode, encode, get, put
+import provenance
 
 TRIAL = 7 * DAY
 SESSION = 3600
@@ -128,6 +129,9 @@ def bind(events, frame, policy, session, complete):
         context["network"] = digest(sockets)
         context["covered"] = complete
         context["policy"] = policy
+        if "isolation" in p:
+            context["isolation"] = p.get("isolation")
+            context["parent_isolation"] = (parent or {}).get("isolation")
         run = digest([frame.get("boot_id"), p["pid"], p["start"]])
         scope = digest([policy, key, ancestor, p.get("account"), p["euid"], context, e["reasons"]])
         e.update(context=context, scope=scope, run=run, parent_start=(parent or {}).get("start"))
@@ -136,6 +140,7 @@ def bind(events, frame, policy, session, complete):
         if "sustained_cpu" in e["reasons"]:
             e["cpu_band"] = math.ceil(e["cpu_percent"] / 25) * 25
         if (not complete or not parent or not p["path"] or not parent["path"]
+                or not same_host(context)
                 or len(key) > 512 or len(ancestor) > 512 or not p["start"]
                 or not context["file_id"] or not context["parent_file_id"]
                 or sensitive(key) or sensitive(ancestor) or sockets != [[], []]):
@@ -219,6 +224,11 @@ def pattern(db, scope, now):
             "peak": max((r["peak"] or 0 for r in rows), default=0)}
 
 
+def same_host(ctx):
+    return ("isolation" not in ctx or
+            (ctx["isolation"] == "host" and ctx.get("parent_isolation") == "host"))
+
+
 def evaluate(db, row, now, state, revision, cache, issued=None):
     event = row["evidence"]
     number = row["id"]
@@ -226,6 +236,9 @@ def evaluate(db, row, now, state, revision, cache, issued=None):
     info = {"status": "open", "actions": [], "learning": {}}
     if row["event"] != "anomaly":
         return dict(info, status="monitor")
+    if "catalog" not in cache:
+        cache["catalog"] = provenance.catalog(db, now)
+    info["files"] = provenance.evidence(cache["catalog"], event)
     if scope not in cache:
         cache[scope] = (policy_for(db, scope), pattern(db, scope, now))
     policy, learned = cache[scope]
@@ -249,6 +262,8 @@ def evaluate(db, row, now, state, revision, cache, issued=None):
         info["rule"] = {"origin": policy["incident"], "expires": policy["expires"],
                         "ceiling": policy["ceiling"], "revision": policy["rev"]}
         if (ready and kind == policy["action"] and policy["stamp"] <= now < policy["expires"]
+                and (kind != "remember" or
+                     (info["files"]["verified"] and ordinary(event, state.get("review_policy"))))
                 and (number == policy["incident"] or row["first"] > policy["stamp"])
                 and (kind != "session" or event.get("cpu_band", 10**6) <= policy["ceiling"])):
             info["status"] = "remembered" if kind == "remember" else "session"
@@ -273,7 +288,8 @@ def evaluate(db, row, now, state, revision, cache, issued=None):
         # An intervening change on this run invalidates even an open preview.
         newest = db.execute("SELECT max(incident) FROM observation WHERE run=?", (event["run"],)).fetchone()[0]
         if newest == number:
-            if kind == "remember" and learned.get("ready"):
+            if (kind == "remember" and learned.get("ready") and ordinary(event, state.get("review_policy"))
+                    and info["files"]["verified"]):
                 actions.append(kind)
                 info["preview"] = (f"7 days on this host for this exact image, parent, file IDs, "
                                    f"account, privilege and reason with no sockets. "
@@ -286,7 +302,7 @@ def evaluate(db, row, now, state, revision, cache, issued=None):
     issued = now if issued is None else issued
     stable = {k: v for k, v in event.items() if k not in ("observed_at", "count")}
     info["token"] = str(issued) + "." + digest([issued, get(db, "stream"), revision, number, row["first"],
-                                                stable, actions, info.get("preview"), state.get("review_policy")])
+                                                stable, actions, info["files"], info.get("preview"), state.get("review_policy")])
     return info
 
 
@@ -303,6 +319,18 @@ def annotate(db, rows, now):
     return rows
 
 
+def check_current_files(root, number):
+    with closing(connect(root, readonly=True)) as db:
+        item = db.execute("SELECT body FROM incident WHERE id=?", (number,)).fetchone()
+        if item is None:
+            raise ValueError("incident unavailable")
+        event = decode(item[0])
+    try:
+        provenance.recheck(root, event)
+    except (OSError, KeyError, TypeError, ValueError) as exc:
+        raise ValueError("package evidence unavailable or changed") from exc
+
+
 def decide(root, request, now=None):
     """One atomic change, serialized with evidence updates and competing reviewers."""
     if isinstance(request, dict) and request.get("action") == "batch":
@@ -316,6 +344,8 @@ def decide(root, request, now=None):
         raise ValueError("choose an incident, action and short reason")
     now = int(time.time()) if now is None else now
     action, number = request["action"], request["id"]
+    if action == "remember":
+        check_current_files(root, number)
     with closing(connect(root, review=True)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         item = db.execute("SELECT * FROM incident WHERE id=?", (number,)).fetchone()
@@ -372,7 +402,8 @@ def ordinary_path(path):
                                                         "keychain", "keyring", "authenticator", "lastpass"))
             and (path.startswith("/") or (len(path) > 3 and path[1:3] == ":/"))
             and not any(s in path.casefold() for s in
-                        ("/downloads/", "/.cache/", "/appdata/local/temp/", "/var/tmp/", "/../")))
+                        ("/downloads/", "/.cache/", "/appdata/local/temp/", "/var/tmp/", "/../",
+                         "/.tmp-", "/ms-playwright/", "/playwright/", "/.tmp/")))
 
 
 def ordinary(event, policy):
@@ -385,7 +416,8 @@ def ordinary(event, policy):
             or not event.get("parent_start") or not ordinary_path(program) or not ordinary_path(parent)
             or event.get("reasons") not in (["new_image"], ["new_parent"])
             or not policy or ctx.get("policy") != policy or ctx.get("covered") is not True
-            or ctx.get("network") != EMPTY_NETWORK or not ctx.get("file_id") or not ctx.get("parent_file_id")):
+            or not same_host(ctx) or ctx.get("network") != EMPTY_NETWORK
+            or not ctx.get("file_id") or not ctx.get("parent_file_id")):
         return False
     account, uid = event.get("account"), event.get("euid")
     if account:
@@ -427,6 +459,7 @@ def repeat_rows(db, now, *, scope=None, issued=None):
     for row in db.execute(sql, params):
         groups.setdefault(row["scope"], []).append(row)
     ready, seeds = [], []
+    cache = {}
     for key, members in groups.items():
         if len(members) < 3:
             continue
@@ -441,9 +474,15 @@ def repeat_rows(db, now, *, scope=None, issued=None):
                 anchor = row
             elif row["action"] is None and row["first"] >= now-DAY:
                 candidates.append(row)
-        if anchor:
-            candidates = [r for r in candidates if r["run"] != anchor["run"]]
-        if len(candidates) < (2 if anchor else 3) or len({r["run"] for r in candidates}) < 2:
+        # A restart may create additional journal entries for the very same
+        # process. Never count one launch twice, or implicitly approve siblings.
+        decided = {r["run"] for r in members if r["action"] is not None}
+        unique = {}
+        for r in candidates:
+            if r["run"] not in decided:
+                unique.setdefault(r["run"], r)
+        candidates = list(unique.values())
+        if len(candidates) < (2 if anchor else 3):
             continue
         candidates = candidates[:BATCH_SIZE]
         evidence = {}
@@ -457,15 +496,18 @@ def repeat_rows(db, now, *, scope=None, issued=None):
             first = candidates[0]
             record = dict(first, event=first["kind"], evidence=evidence[first["id"]])
             record = {k: record[k] for k in ("id", "first", "last", "hits", "severity", "event", "evidence")}
-            info = record["review"] = evaluate(db, record, now, state, rev, {}, issued)
+            info = record["review"] = evaluate(db, record, now, state, rev, cache, issued)
             if info["status"] != "open" or "expected" not in info["actions"]:
                 continue
+            if not info["files"]["verified"]:
+                continue
             info["repeats"] = len(candidates)
+            info["distinct_runs"] = len(unique)
             if anchor:
                 items = [[r["id"], r["first"], r["last"], r["hits"], evidence[r["id"]]["pid"]]
                          for r in candidates]
                 proof = digest(["batch-v1", stream, state.get("review_session"), rev, issued,
-                                anchor["id"], items, evidence])
+                                anchor["id"], items, evidence, info["files"]])
                 info["batch"] = dict(anchor=anchor["id"], items=items, token=f"{issued}.{proof}")
                 ready.append(record)
             else:
@@ -473,6 +515,27 @@ def repeat_rows(db, now, *, scope=None, issued=None):
         if len(ready) >= BATCH_GROUPS:
             break
     return (ready + seeds)[:BATCH_GROUPS]
+
+
+def incomplete_rows(db, now, repeats):
+    """A separate, read-only sample of repeated contexts outside the ordinary page."""
+    active = {r["evidence"]["scope"] for r in repeats}
+    result = []
+    for r in db.execute("""SELECT i.*, o.scope, count(DISTINCT o.run) AS runs, max(i.id) AS latest
+            FROM incident i JOIN observation o ON o.incident=i.id
+            WHERE i.kind='anomaly' AND i.severity='review' AND i.first BETWEEN ? AND ?
+            GROUP BY o.scope HAVING count(DISTINCT o.run)>=2
+            ORDER BY runs DESC, latest DESC LIMIT ?""", (now-DAY, now, 2*BATCH_GROUPS)):
+        if r["scope"] in active:
+            continue
+        e = decode(r["body"])
+        if e.get("reasons") not in (["new_image"], ["new_parent"]):
+            continue
+        result.append(dict(id=r["id"], first=r["first"], last=r["last"], hits=r["hits"],
+                           event=r["kind"], evidence=e, severity=r["severity"], separate=r["runs"]))
+        if len(result) == BATCH_GROUPS:
+            break
+    return annotate(db, result, now)
 
 
 def commit_batch(root, request, now):
@@ -488,6 +551,7 @@ def commit_batch(root, request, now):
     issued = int(token.partition(".")[0])
     if not 0 <= now - issued <= 300:
         raise ValueError("repeat preview expired")
+    check_current_files(root, ids[0])
     with closing(connect(root, review=True)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         entry = db.execute("SELECT scope FROM observation WHERE incident=?", (ids[0],)).fetchone()

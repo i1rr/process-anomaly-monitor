@@ -14,6 +14,7 @@ from ledger import Ledger, get, identity, MAX_BATCH, single_writer
 from monitor import SnapshotTimeout, command, snapshots
 from os_events import EventSource
 from qualification import Trial
+import provenance
 from reports import publish
 from reviews import bind, digest, sample_workloads
 from routes import Delivery, config
@@ -106,6 +107,9 @@ class Service:
                        get(ledger.db, "source_id") == self.feed_key else None)
         self.next_poll = self.next_health = self.next_delivery = 0
         self.next_report = self.next_flush = 0
+        self.next_verification = 0
+        self.verifier = None
+        self.verification_failed = False
         self.next_learning = 0
         self.last_sample = None
         self.feed_failed = False
@@ -161,11 +165,24 @@ class Service:
             self.record(events, now, {"cursor": cursor, "source_id": self.feed_key})
             self.cursor = cursor
 
+    def verify_local_packages(self):
+        try:
+            result = provenance.verify(self.args.state)
+            self.verification_failed = bool(result["failed"])
+        except (OSError, ValueError, OverflowError, RecursionError):
+            self.verification_failed = True
+
     def tick(self):
         if self.supervisor.stopping():
             return True
         now, tick = int(time.time()), time.monotonic()
         self.poll_events(now, tick)
+        if tick >= self.next_verification:
+            self.next_verification = tick + 86400
+            if ((self.args.state / "packages.json").is_file() and
+                    (not self.verifier or not self.verifier.is_alive())):
+                self.verifier = threading.Thread(target=self.verify_local_packages, daemon=True)
+                self.verifier.start()
         if tick >= self.next_delivery:
             self.delivery.tick(self.log, now)
             self.next_delivery = tick + 1
@@ -196,6 +213,8 @@ class Service:
         warnings = []
         if self.report_failed:
             warnings.append("Report unavailable")
+        if self.verification_failed:
+            warnings.append("Check package references and installed files")
         if not self.detector.base["samples"]:
             warnings.append("No approved baseline")
         if self.offline:
@@ -267,6 +286,10 @@ class Service:
                                review_session=self.session, live_cpu=live_cpu, high_water=self.high_water,
                                limited=sum(not p["path"] for p in rows),
                                network_visible=visible_network, file_identity_visible=visible_files,
+                               isolated=sum((p.get("isolation") or "").startswith(("isolated ", "docker ")) for p in rows),
+                               docker=sum((p.get("isolation") or "").startswith("docker ") for p in rows),
+                               scoped_network=sum((p.get("isolation") or "").startswith(("isolated ", "docker "))
+                                                  and p.get("peers") is not None for p in rows),
                                handles_visible=sum(p.get("handles") is not None for p in rows),
                                io_visible=sum(p.get("read_bytes") is not None for p in rows),
                                tcp_listeners=len(frame["tcp_listeners"]) if "tcp_listeners" in frame else None,

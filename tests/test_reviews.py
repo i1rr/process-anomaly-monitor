@@ -1,5 +1,7 @@
 """Exercise real SQLite migrations, concurrent decisions and snapshot evidence."""
 from contextlib import closing
+import hashlib
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -14,6 +16,18 @@ from detector import Detector, new_baseline
 from test_detector import process, frame
 
 T = 1700000000
+
+
+def verified_sample(root):
+    # Use a read-only local OS file for real package/CLI tests. Never launch it.
+    from ledger import atomic_write, encode
+    path = (Path(os.environ["SystemRoot"]) / "System32/where.exe" if os.name == "nt"
+            else Path("/usr/bin/true"))
+    key = path.as_posix().lower()
+    proof = dict(source="Local test fixture", sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+    atomic_write(root / "packages.json", encode({key: proof}).encode())
+    assert r.provenance.verify(root)["verified"] == 1
+    return dict(path=key, file_id=r.provenance.measure(key)[0])
 
 
 def observation(n, user=1000, reasons=None, complete=True, change=None, parent_change=None, platform="linux"):
@@ -39,6 +53,11 @@ class Reviews(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.log = self.enterContext(closing(Ledger(self.root, ["email"])))
         self.db = self.log.db
+        # The policy tests use synthetic file IDs and a frozen clock.
+        ref = dict(sha256="a"*64, source="Fixture", checked=T, match=True)
+        self.enterContext(patch.object(r.provenance, "catalog", return_value={
+            "/usr/bin/worker": dict(ref, file_id="child"), "/opt/parent": dict(ref, file_id="parent")}))
+        self.enterContext(patch.object(r.provenance, "recheck"))
 
     def sample(self, n, now, **args):
         health = dict(time=now, running=True, review_ready=True, review_policy="policy",

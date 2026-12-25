@@ -7,14 +7,15 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT/"scripts"), str(ROOT/"packaging/windows")]
+sys.path[:0] = [str(ROOT/"scripts"), str(ROOT/"packaging/windows"), str(ROOT/"tests")]
 import inbox
 import review_window
 import reviews as r
 from ledger import Ledger, decode, encode, entries, get
-from test_reviews import observation
+from test_reviews import observation, verified_sample
 
 
 class Batches(unittest.TestCase):
@@ -22,12 +23,15 @@ class Batches(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.log = self.enterContext(closing(Ledger(self.root)))
         self.db = self.log.db
+        self.program = verified_sample(self.root)
         self.t = int(time.time())
         self.state = dict(time=self.t, running=True, review_ready=True, review_policy="policy",
                           review_session="session", visible=1, limited=0, warnings=[])
         self.log.record(changes={"health": self.state}, now=self.t)
 
     def add(self, n, **opts):
+        for field in ("change", "parent_change"):
+            opts[field] = {**self.program, **opts.get(field, {})}
         event = observation(n, **opts)
         if opts.get("platform") == "windows":
             event["account"] = "S-1-5-21-77"
@@ -92,6 +96,64 @@ class Batches(unittest.TestCase):
         self.assertEqual(get(self.db,"review_revision"),1)
         self.assertTrue(r.intact(self.db))
         self.assertEqual(len(r.history(self.db)),1)
+
+    def test_new_agent_episode_same_process_never_inflates_run_count(self):
+        for i in range(1, 4):
+            self.add(i)
+            item = observation(i, change=self.program, parent_change=self.program)
+            self.log.record([dict(item, episode="restart")], now=self.t-30+i)
+        self.assertEqual(self.db.execute("select count(*) from incident").fetchone()[0], 3)
+        self.assertEqual(r.repeat_rows(self.db,self.t)[0]["review"]["repeats"], 3)
+        self.single(3)
+        self.log.record([dict(item, episode="next")], now=self.t)
+        self.assertEqual(self.db.execute("select count(*) from incident").fetchone()[0], 4)
+        group, = r.repeat_rows(self.db, self.t)
+        self.assertEqual([x[0] for x in group["review"]["batch"]["items"]], [1,2])
+        self.assertEqual(r.history(self.db)[0]["incident"], 3)
+
+    def test_changed_digest_during_confirmation_and_stale_receipt(self):
+        request = self.request()
+        with patch.object(r.provenance, "measure", return_value=(self.program["file_id"], "f"*64)):
+            with self.assertRaises(ValueError):
+                r.decide(self.root, request, self.t)
+        self.assertEqual(len(r.history(self.db)), 1)
+        self.assertFalse(r.provenance.catalog(self.db, self.t+8*r.DAY))
+        (self.root/"packages.json").write_text("{}", encoding="ascii")
+        self.assertFalse(r.repeat_rows(self.db, self.t))
+        with self.assertRaises(ValueError):
+            r.decide(self.root, request, self.t)
+
+    def test_incomplete_evidence_visible_without_batch_or_actions(self):
+        for i in range(1, 5):
+            self.add(i, change=dict(peers=None))
+        result = inbox.list_local(self.root, include_repeats=True)
+        self.assertFalse(result["repeats"])
+        row, = result["separate"]
+        item = inbox.presentation("Local", row, True)
+        self.assertEqual(item["separate"], 4)
+        self.assertEqual(item["score"], "4/5")
+        self.assertEqual(item["actions"], [])
+        self.assertIn("[-] Observed empty socket set",inbox.presentation("Local", row, False, detail=True))
+
+    def test_isolation_and_temporary_tools_stay_manual(self):
+        for name in ("unknown", "docker pid:[5] mnt:[1] net:[2]", "isolated pid:[3] mnt:[1] net:[2]"):
+            item = observation(1, change={"isolation":name}, parent_change={"isolation":name})
+            self.assertNotIn("eligible", item)
+        self.assertFalse(r.ordinary_path("/opt/.tmp-tools/browsers/app"))
+        self.assertFalse(r.ordinary_path("c:/apps/ms-playwright/engine.exe"))
+
+    def test_mismatch_reference_and_links_are_not_verified(self):
+        from ledger import atomic_write
+        path = self.root/"fixture.exe"
+        path.write_bytes(b"fixture")
+        key = path.as_posix().lower() if sys.platform == "win32" else path.as_posix()
+        atomic_write(self.root/"packages.json",encode({key:dict(sha256="0"*64,source="test")}).encode())
+        self.assertEqual(r.provenance.verify(self.root),{"verified":0,"failed":1})
+        if sys.platform != "win32":
+            link = self.root/"link"
+            link.symlink_to(path)
+            with self.assertRaises(ValueError):
+                r.provenance.measure(link)
 
     def test_process_escalation_policy_change_stale_or_investigated(self):
         req = self.request()

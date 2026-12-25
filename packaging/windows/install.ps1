@@ -58,7 +58,7 @@ function Test-Package([string]$Root) {
                        'scripts\agent.py', 'scripts\detector.py', 'scripts\monitor.py', 'scripts\ledger.py',
                        'scripts\runtime.py', 'scripts\routes.py', 'scripts\reports.py', 'scripts\os_events.py',
                        'scripts\notify.py', 'scripts\witness.py', 'scripts\reviews.py',
-                       'scripts\inbox.py', 'scripts\advisor.py', 'scripts\qualification.py') {
+                       'scripts\inbox.py', 'scripts\advisor.py', 'scripts\qualification.py', 'scripts\provenance.py') {
         $path = Join-Path $Root $leaf
         Assert-LocalPath $path
         if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Incomplete package, missing $leaf." }

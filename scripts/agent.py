@@ -22,7 +22,7 @@ from reports import describe, inspect, render, stamp, trends
 from runtime import run
 from reviews import annotate, decide, history, repeat_rows
 
-VERSION = "1.0.0-rc.8"
+VERSION = "1.0.0-rc.9"
 PLATFORM = "windows" if os.name == "nt" else "linux"
 SOURCE = "local:" + socket.gethostname()
 
@@ -110,8 +110,10 @@ def read_report(args):
                 now = status["report_time"]
                 data = annotate(db, list(entries(db, args.limit, args.minimum, priority_since=now-86400)), now)
                 recent = history(db) if args.format == "json" else []
-                repeats = (repeat_rows(db, now) if args.format == "json" and args.minimum == "info"
-                           and args.limit == 1000 else [])
+                from reviews import incomplete_rows
+                full = args.format == "json" and args.minimum == "info" and args.limit == 1000
+                repeats = repeat_rows(db, now) if full else []
+                separate = incomplete_rows(db, now, repeats) if full else []
     # Never hold a SQLite read transaction while a terminal, disk or pipe is blocked.
     if args.action == "status":
         print(encode(status))
@@ -120,7 +122,8 @@ def read_report(args):
         atomic_write(args.state / "report.html", page)
         print(args.state / "report.html")
     elif args.format == "json":
-        print(encode({"health": status, "incidents": data, "history": recent, "repeats": repeats}))
+        print(encode({"health": status, "incidents": data, "history": recent,
+                      "repeats": repeats, "separate": separate}))
     else:
         print(encode(status))
         for row in data:
@@ -139,6 +142,7 @@ def parser():
     binary = "process-anomaly-monitor" + (".exe" if os.name == "nt" else "")
     for name, desc in [
             ("run", "Run locally, with optional delivery."),
+            ("verify-files", "Check private package references against installed files."),
             ("learn", "Collect a new candidate without replacing the active baseline."),
             ("review", "Show candidate changes and the digest needed for approval."),
             ("approve", "Approve the exact reviewed candidate."),
@@ -198,6 +202,11 @@ def main():
         p.error("choose 1 to 1000 incidents")
     if args.action in ("learn", "review", "approve"):
         return candidate(args)
+    if args.action == "verify-files":
+        import provenance
+        result = provenance.verify(args.state)
+        print(encode(result))
+        return int(result["failed"] != 0)
     if args.action == "trends":
         with closing(connect(args.state, readonly=True)) as db:
             db.execute("BEGIN")

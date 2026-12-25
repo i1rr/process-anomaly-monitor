@@ -16,7 +16,7 @@ class UserInstall(unittest.TestCase):
         sys.path[:0] = [str(Path(__file__).resolve().parent), str(package / "scripts")]
         from ledger import Ledger, entries
         from reviews import annotate, decide, history
-        from test_reviews import observation
+        from test_reviews import observation, verified_sample
         with tempfile.TemporaryDirectory(prefix="monitor repeats ") as tmp:
             home = Path(tmp)
             runtime = home / "runtime"
@@ -30,7 +30,9 @@ class UserInstall(unittest.TestCase):
             with closing(Ledger(state)) as log:
                 health = dict(time=now, running=True, review_ready=True, review_policy="policy",
                               review_session="session", visible=1, limited=0, warnings=[])
-                log.record([observation(i) for i in range(1, 5)], {"health": health}, now)
+                sample = verified_sample(state)
+                log.record([observation(i, change=sample, parent_change=sample) for i in range(1, 5)],
+                           {"health": health}, now)
                 first = annotate(log.db, list(entries(log.db)), now)[-1]
                 decide(state, dict(id=first["id"], action="expected", reason="fixture",
                                    token=first["review"]["token"]), now)
