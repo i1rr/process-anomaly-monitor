@@ -1,10 +1,10 @@
 # Roadmap and v1.0 release checks
 
-**Architecture approved · 1.0.0-rc.3 in qualification.** [Review the proposal and decisions](docs/architecture-proposal.md). Current operation and limits are in the [README](README.md) and [security guide](SECURITY.md). This checklist tracks evidence. A target is pending until a linked result supports it.
+**Architecture approved · [1.0.0-rc.6 in qualification](https://github.com/i1rr/process-anomaly-monitor/blob/main/docs/releases/1.0.0-rc.6.md).** [Review the proposal and decisions](docs/architecture-proposal.md). Current operation and limits are in the [README](README.md) and [security guide](SECURITY.md). This checklist tracks evidence. A target is pending until a linked result supports it.
 
 ## Starting evidence
 
-- [x] Reviewed the history, source, tests, configuration and documentation at [ddec220](https://github.com/i1rr/process-anomaly-monitor/commit/ddec220ea0674875a433ed5b4038f49c165ea8f6). The last change there touched only documentation. The [workflow](https://github.com/i1rr/process-anomaly-monitor/actions/workflows/test.yml) filters documentation-only pushes.
+- [x] Reviewed the history, source, tests, configuration and documentation at [ddec220](https://github.com/i1rr/process-anomaly-monitor/commit/ddec220ea0674875a433ed5b4038f49c165ea8f6). The last change there touched only documentation. The [workflow](https://github.com/i1rr/process-anomaly-monitor/actions/workflows/test.yml) now checks every push to main and pull request targeting main.
 - [x] Reviewed the failed [SSH fixture run](https://github.com/i1rr/process-anomaly-monitor/actions/runs/51761295923), the [private-directory fix](https://github.com/i1rr/process-anomaly-monitor/commit/1692501b8078425a592d5a108b079a3c80f06ce4) and the [passing follow-up](https://github.com/i1rr/process-anomaly-monitor/actions/runs/51761471757). SSH refused the fixture's parent directory permissions.
 - [x] Verified [all four jobs at 9fa5be2](https://github.com/i1rr/process-anomaly-monitor/actions/runs/51761605667). Ubuntu Release and Windows Release each passed five CTest entries. Ubuntu also passed two loopback SSH and HTTPS tests. The Linux sanitizer job passed five entries and the GCC native job passed two.
 - [x] Rebuilt the unchanged Windows x64 Release locally with strict warnings and required Python tests. Five CTest entries passed. Independently reviewed security and QA gaps, including restart loss, shared-parent allocation growth and missed CPU drift. No server or phone validation is implied.
@@ -75,6 +75,7 @@ For initial sizing, assume 500 visible processes, a 5-second snapshot interval, 
 
 ### 5 · Verification
 
+- [x] Check [private incident review](docs/review.md), aggregate trends, repeat grouping, independent host loading and public source checks in the [RC6 workflow](https://github.com/i1rr/process-anomaly-monitor/actions/runs/51783016236).
 - [x] Exercise [strict builds, sanitizers, parser cases, queue replay, 100/500/2,000-row synthetic load and burst accounting](docs/testing.md). Run the Windows accelerated 51,840-frame replay.
 - [ ] Record 72 elapsed hours per platform, held-out week per platform and the reference CPU, disk, wire and latency distributions. Do not substitute a time-compressed replay.
 
