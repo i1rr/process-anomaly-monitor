@@ -42,9 +42,29 @@ loginctl show-user "$USER" -p Linger
 
 The installer rejects links and writable-by-others directories along its managed paths. Private state must be a real directory with mode 0700 owned by the service identity. Inspect conflicting paths instead of changing unrelated directory permissions. For disposable staging only, `--no-start` skips **all** systemctl operations including stop and disable. Never use it on an active installation. System mode still creates its service identity and state directory.
 
+## Optional system-wide executable paths
+
+The default installation grants no extra capabilities. A dedicated service account may see many processes but few executable paths across accounts. Check `status` first. Subtract `limited` from `visible` to count processes with readable paths. If coverage is insufficient and cross-account observation is authorized, a system installation can use a separate native sampler. This option requires seccomp support in systemd and the kernel. It is unavailable with `--user`.
+
+From the verified package, run the following to enable the sampler on a new or existing installation.
+
+```sh
+sudo sh packaging/linux/install.sh install --system-scope
+sudo systemctl status process-anomaly-monitor-collector.socket --no-pager
+sudo -u process-monitor -- /usr/local/bin/process-monitor status
+```
+
+The service and the installed `run` and `learn` commands use `--socket /run/process-anomaly-monitor/collector.sock`. The socket is owned by `process-monitor` with mode 0600 in a root-owned directory. Systemd starts one sampler per connection, with up to two concurrent streams so learning can run alongside monitoring. The sampler takes a snapshot every five seconds and accepts no commands. Stopping the main service also stops the socket and active samplers, interrupting any learning session.
+
+Only the native sampler receives `CAP_SYS_PTRACE` under a dynamic user. The Python service retains no capabilities. The sampler's unit hides home directories and the service state directory, including route files kept there. It blocks socket creation, signal delivery to other processes, `ptrace` and `process_vm_*` system calls. **The capability still grants sensitive access through procfs.** A compromised sampler could expose cross-account data. Keep the binary and units under administrator control. Never set file capabilities on the executable.
+
+Compare path counts before and after enabling the sampler. Check `network_visible`, `file_identity_visible` and `skipped` separately. The sampler receives no discretionary file access override. File descriptors, I/O counters and network associations can remain unavailable. Namespaces, process exits and host security policy can further limit coverage. No mode can attest to hidden workloads.
+
+To return to the default scope, run `sudo sh packaging/linux/install.sh install` from the same verified release. This stops the sampler and removes its units. After either scope change, collect and review a new candidate before approving a replacement baseline.
+
 ## First run and baseline
 
-Initially, status can return a warning and exit with code 1 because only inventory is available. Examine the visible process, permission and network coverage before trusting any baseline. A dedicated account may have few readable paths across other users or containers. The service operates without elevated tracing rights and cannot attest to hidden workloads.
+Initially, status can return a warning and exit with code 1 because only inventory is available. Examine the visible process, permission and network coverage before trusting any baseline.
 
 Use the installed command under the service identity. Here is an example for a user installation. A 24-hour candidate at five seconds per sample covers a day of representative activity. A longer period can be necessary for scheduled jobs. Learning can run alongside monitoring.
 
@@ -91,7 +111,9 @@ The unit starts automatically, restarts its own failed processes after ten secon
 
 ## Upgrade, rollback and removal
 
-Before upgrading, stop **only this service** and make a private consistent backup of the state directory, including delivery state and the baseline. Verify the backup before proceeding. Do not copy an active SQLite file by itself. Run the installer from the new verified release. It stages the full version, checks managed files, switches `current` atomically, and keeps the previous release. Changed content under an existing version is refused. A failed activation attempts to restore the prior service.
+Before upgrading, finish any learning session, stop the monitor service and make a private consistent backup of the state directory, including delivery state and the baseline. Verify the backup before proceeding. Do not copy an active SQLite file by itself. Run the installer from the new verified release. It stages the full version, checks managed files, switches `current` atomically, and keeps the previous release. Changed content under an existing version is refused. A failed activation attempts to restore the prior service.
+
+**Repeat `--system-scope` on every upgrade or rollback that should use the optional sampler.** The selected release must support it. The commands below use the default scope.
 
 ```sh
 sudo sh packaging/linux/install.sh install
@@ -103,8 +125,8 @@ To revert a compatible application upgrade or remove the service, use **one** of
 | Action | Command |
 | --- | --- |
 | Switch to the previous release and restart | `sudo sh packaging/linux/install.sh rollback` |
-| Disable and stop the service, remove its unit, command and managed releases | `sudo sh packaging/linux/install.sh uninstall` |
+| Stop and disable the service, remove its units, command and managed releases | `sudo sh packaging/linux/install.sh uninstall` |
 
-Rollback changes code and the service unit only. It does not reverse database migrations or discard evidence. If state is damaged or incompatible, keep the service stopped, preserve the affected directory separately and restore a verified compatible backup with its original owner and private permissions. Check for missing intervals and possible duplicate sends after restoration.
+Rollback changes code and managed units only. It does not reverse database migrations or discard evidence. If state is damaged or incompatible, keep the service stopped, preserve the affected directory separately and restore a verified compatible backup with its original owner and private permissions. Check for missing intervals and possible duplicate sends after restoration.
 
 Uninstallation preserves private state, the system account, and operator-created drop-ins. Retire credentials separately. Keep the protected account and files while preserving evidence. If the managed release was modified, investigate before attempting cleanup or replacement.

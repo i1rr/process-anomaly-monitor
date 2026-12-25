@@ -1,98 +1,57 @@
-# Process anomaly monitor
+# Process Anomaly Monitor
 
-Watch a Linux or Windows machine for changes in how programs run. The monitor reports evidence for review. It never quarantines files, changes privileges or stops the programs it observes.
+A read-only process monitor for Linux and Windows. Run it on one machine with **no account, cloud service or open network port**. It records changes locally, writes a private HTML report and optionally sends summaries. It never stops, suspends or quarantines monitored programs.
 
-The [v1.0 architecture proposal](docs/architecture-proposal.md) and [release checklist](ROADMAP.md) are under review. The instructions below cover the current implementation.
+**1.0.0-rc.1 is a release candidate.** Read the [test evidence and open checks](docs/testing.md) before relying on the monitor. This is a behavioral warning system. A quiet report cannot establish that a machine is clean.
 
-A C++20 collector reads process metadata and prints one JSON snapshot per line. A Python observer starts the collector locally or over SSH, compares snapshots with a trusted baseline and writes a rotating event log. Optional [ntfy](https://docs.ntfy.sh/publish/) phone alerts contain only predefined messages and counts.
+## Get started
 
-**For a server, run the observer on a different, always-on machine.** That keeps the baseline, log and notification credentials separate from the server. The collector is visible in the process list. A dropped connection, invalid data or stalled collector triggers an alert. A compromised host can still provide misleading data.
+Use the package for your OS and CPU from a successful [main workflow run](https://github.com/i1rr/process-anomaly-monitor/actions/workflows/test.yml). Download the matching artifact and extract its outer ZIP. Verify the archive against a trusted SHA-256 before extracting it. For Linux choose the Ubuntu release matching the target's system libraries. See [building and verifying packages](docs/release.md).
 
-## Quick start
+| Platform | Install from the extracted package | Read the report |
+| --- | --- | --- |
+| [Linux with systemd](docs/linux.md) | `sudo sh packaging/linux/install.sh install` | `sudo -u process-monitor /usr/local/bin/process-monitor report` |
+| [Linux for one account](docs/linux.md) | `sh packaging/linux/install.sh install --user` | Open `~/.local/state/process-anomaly-monitor/report.html` |
+| [Windows x64](docs/windows.md) | In elevated PowerShell run `.\install.ps1 -Action Install` | The private report is under `%ProgramData%\ProcessAnomalyMonitor\state\report.html` |
 
-Use a patched C++20 toolchain and CMake 3.24 or newer. The observer uses Python 3.11+ and its standard library. Prefer the latest patched stable releases. See [security and testing](SECURITY.md) for the build and runtime checks.
+**Try it without installation.** From the extracted package run one of these in an ordinary terminal. Press Ctrl+C to stop. Reopen or refresh the HTML file to see updated incidents.
 
-### Linux
+~~~sh
+# Linux, with a supported Python 3.11+ including SQLite and TLS
+python3 -I -B scripts/agent.py run --state "$HOME/.process-anomaly-monitor"
+~~~
 
-Run these commands from the project root. The short learning run is for checking the installation.
+~~~powershell
+# Windows, using the included private runtime
+.\python\python.exe -I -B .\scripts\agent.py run --state "$HOME\.process-anomaly-monitor"
+~~~
 
-```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --parallel
-ctest --test-dir build --output-on-failure
-python3 scripts/monitor.py learn state/demo.baseline.json --interval 1 --samples 4
-python3 scripts/monitor.py watch state/demo.baseline.json
-```
+### First day
 
-### Windows
+1. Open `report.html` in the selected state directory. Check the checkpoint time, readable paths, network coverage and skipped processes. A report is a snapshot. Check `status` for current freshness.
+2. Start with inventory and fixed rules. Unfamiliar programs generate review items. The monitor never trusts observed behavior by itself.
+3. [Learn, review and approve](docs/operations.md) a candidate during a known-good period. Include normal backups, builds and other scheduled tasks. Review new images, relationships, user identities, file IDs, listeners and statistics before accepting the digest. Restart only the monitor after approval.
+4. Read high-priority findings first. Validate recent updates and check the source health. A detection indicates a reason to investigate. It does not determine intent.
 
-From PowerShell with Visual Studio C++ tools, CMake and Python on your path, use the multi-configuration build.
+## What changes are visible?
 
-```powershell
-cmake -S . -B build
-cmake --build build --config Release
-ctest --test-dir build -C Release --output-on-failure
-$collector = ".\build\Release\process-anomaly-monitor.exe"
-python scripts/monitor.py learn state/demo.baseline.json --collector $collector --interval 1 --samples 4
-python scripts/monitor.py watch state/demo.baseline.json --collector $collector
-```
+| Signal | Examples | Limitation |
+| --- | --- | --- |
+| Execution | Unfamiliar images, unexpected shells or parents, identity changes, temporary or deleted images, changed file metadata | A name or file identifier cannot verify contents |
+| Resources | Sustained and gradual CPU shifts, memory growth, threads, file descriptors or handles, read and write rates | Requires multiple comparable samples. Windows I/O includes more than disk traffic |
+| Service and timing | Missing required images, observed replacement bursts, unusual execution times and lifetimes | Disappearance alone cannot establish a crash |
+| Network | New TCP listeners, UDP bindings, first activity and unfamiliar connected peers | Sampling cannot establish every short flow, transfer volume, ownership or direction |
+| Monitor health | Missing or partial sources, stalled progress, collector recovery, journal overflow, delivery backlog | Complete host failure requires an independent observer to report it |
 
-Press Ctrl+C to stop. Add `--once` to watch mode for one snapshot. CPU changes need at least four snapshots. For a single raw snapshot, run the collector with `--once`. Its output includes private process metadata.
+The default is a five-second sampler. Existing Linux Audit or Windows Security events can cover short executions where enabled and readable. The Linux system installation also offers an isolated, optional metadata sampler for cross-account path visibility. Check [source prerequisites](docs/event-sources.md) and the [security boundaries](SECURITY.md) before opting in. Installation does not change audit policy.
 
-## Watch a Linux server over SSH
+## Use the features you need
 
-1. Build the Linux collector on the server or a compatible Linux builder. Only the collector executable is needed on the server. Use a dedicated, unprivileged monitoring account and an executable path that other users cannot change.
-2. On the observer, configure an OpenSSH alias such as `monitor-server`. Verify the server's host key through a trusted channel. Confirm that key-based, non-interactive access works. Each SSH session starts the collector in the foreground.
-3. Learn during a known-good period that includes routine workloads such as backups. At five seconds per sample, 17,280 samples cover about a day. Shorter learning periods usually produce more review events.
-4. Review the baseline, then start watching with the same alias and executable path.
+- **Local only** is the default. Use the offline HTML report, terminal summary or filtered JSON. No messages leave the host.
+- **Optional reports** can use authenticated HTTPS webhooks, email over TLS or Telegram. Configure only the channels you choose. See [delivery settings and retries](docs/operations.md).
+- **Independent observation** can run on a separate always-on machine over SSH. It reads redacted records, checks progress and retains a separate history. Neither host requires a new network listener.
+- The earlier `scripts/monitor.py` interface remains available for [diagnostics](docs/operations.md). Use `agent.py` for persistent state, reviewed approvals and durable delivery.
 
-```sh
-ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes monitor-server /opt/monitor/process-anomaly-monitor --once
-python3 scripts/monitor.py learn state/server.baseline.json --ssh monitor-server --collector /opt/monitor/process-anomaly-monitor --samples 17280
-python3 scripts/monitor.py watch state/server.baseline.json --ssh monitor-server --collector /opt/monitor/process-anomaly-monitor
-```
+## Documentation
 
-Use `python` on a Windows observer. Remote executable paths must be simple paths without spaces or shell syntax. To update the baseline, learn into a new file, review the differences and switch to that file explicitly. Watching never updates the baseline. An existing baseline cannot be overwritten by learning.
-
-## What triggers a report?
-
-| Observation | Default outcome |
-| --- | --- |
-| Unfamiliar executable path or a new name where the path is unavailable | Review |
-| Known program with a new observable parent or different Linux effective user | Review |
-| New executable under a common temporary directory | High |
-| A shell with an unfamiliar parent, or a known program first observed running as root | High |
-| Linux executable with the kernel's deleted-file suffix | High |
-| CPU exceeds the learned threshold for three consecutive intervals | High |
-| Fewer than half the learned minimum readable paths for three scans | High |
-| Stream interruption, invalid snapshot, missed deadline or alert overflow | High |
-
-CPU is measured per process. One fully occupied logical core is 100%. The threshold is the larger of 80% and 1.5 times the highest sustained CPU observed for that image plus 10 percentage points. A new PID, creation time or image resets the CPU history. A parent that started later than the child is ignored.
-
-Each event is written as one JSON line to stdout and to `<baseline>.events.jsonl` on the observer. The file rotates at 5 MB with three backups. Look for `reasons`, `image`, `parent`, `pid` and `euid` when investigating. A health event reports visible, skipped and limited processes roughly once per minute.
-
-The default interval is five seconds. A silent connection times out after three intervals or 15 seconds, whichever is longer. A closed connection is reported immediately. Reconnection delays grow from 5 to 60 seconds. Recovery emits `monitor_restored`. Identical findings are suppressed for ten minutes, subject to a bounded cache. At most 100 findings per snapshot are logged, high priority first. Overflow is reported separately.
-
-## Phone alerts
-
-Use an access-controlled HTTPS topic with a publish-only token. Subscribe on your phone with a separate read credential. Public topics can disclose that an incident occurred. The observer cannot verify the topic's access policy.
-
-Set `MONITOR_NTFY_URL` and `MONITOR_NTFY_TOKEN` on the observer only. Supply the token from a secret manager or an interactive prompt. For example, in Bash with a private topic already configured, run the following.
-
-```bash
-export MONITOR_NTFY_URL='https://notify.example.org/private-topic'
-read -rs -p 'Publish token? ' MONITOR_NTFY_TOKEN
-export MONITOR_NTFY_TOKEN
-python3 scripts/monitor.py watch state/server.baseline.json --ssh monitor-server --collector /opt/monitor/process-anomaly-monitor --ntfy
-unset MONITOR_NTFY_TOKEN
-```
-
-Only high-priority events and recovery notices go to the phone. Delivery runs separately from collection. The observer groups bursts and retries failures about once a minute while running. A failed delivery appears as `notification_failed` in the local log. Pending notifications are held in memory. Test delivery using a disposable setup before relying on alerts.
-
-## Coverage limits
-
-- Snapshots can miss short-lived processes or activity between samples. For stronger coverage, combine this monitor with OS process-creation auditing and independent log forwarding.
-- Permissions can limit process details. Names are weaker evidence than full paths. A missing path does not establish that a process is safe.
-- File contents, command lines, process memory and network connections are outside the collector's scope. Replacing a binary at the same path may go unnoticed.
-- A trusted baseline can still contain unwanted activity. A high-priority finding is a reason to investigate. A clean log does not prove a machine is uncompromised.
-- The observer must stay running. Use a separate availability check for the observer itself if unattended coverage matters.
+[Rule reference](docs/detection.md) · [Operations and troubleshooting](docs/operations.md) · [Failure modes](docs/failure-modes.md) · [Threat model](docs/threat-model.md) · [Engineering checklist](ROADMAP.md) · [Design alternatives](docs/architecture-proposal.md) · [Changelog](CHANGELOG.md)
