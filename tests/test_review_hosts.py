@@ -23,6 +23,39 @@ def fixture():
 
 
 class ReviewTests(unittest.TestCase):
+    def test_field_pair_only_passes_on_two_covered_matching_hosts(self):
+        week = 604800
+        mem = dict(rss_bytes=100000, handles=5, threads=4)
+        sample = dict(start=NOW-week, last=NOW, elapsed_s=week, samples=120961, interval=5,
+                      max_gap_ms=5050, initial=mem, recent=mem, holds=[], version="fixture",
+                      week=dict(high=2, false_high=1, confirmed=1, unresolved=0, missing_high_since_start=0))
+        data = dict(running=True, checkpoint_age_s=0, decisions_intact=True, field=sample)
+        with patch.object(review, "load_report", return_value=data):
+            self.assertTrue(review.collect_field("fixture", "fixture", NOW)["field_checks_clear"])
+            for target, version, now in [(None, "fixture", NOW), ("fixture", "new", NOW),
+                                         ("fixture", "fixture", NOW+125)]:
+                self.assertFalse(review.collect_field(target, version, now)["field_checks_clear"])
+        for bad in (dict(elapsed_s=week-1), dict(holds=["missing"]), dict(week={}),
+                    dict(week=dict(sample["week"], false_high=2, confirmed=0)),
+                    dict(week=dict(sample["week"], unresolved=1)), dict(recent=dict(mem, threads=7)),
+                    dict(samples=1), dict(interval=0), dict(max_gap_ms=20000)):
+            with patch.object(review, "load_report", side_effect=[data, dict(data, field=dict(sample, **bad))]):
+                self.assertFalse(review.collect_field("fixture", "fixture", NOW)["field_checks_clear"])
+        with patch.object(review, "load_report", side_effect=[data, OSError("secret-canary")]):
+            result = review.collect_field("fixture", "fixture", NOW)
+            self.assertFalse(result["field_checks_clear"])
+            self.assertNotIn("secret-canary", str(result))
+            self.assertEqual(result["hosts"]["Windows"], data)
+
+    def test_field_remote_uses_fixed_aggregate_command(self):
+        with patch.dict("os.environ", {"SystemRoot": "C:/Windows"}), patch("monitor.snapshots") as start:
+            start.return_value.__enter__.return_value = iter([{}])
+            review.load_report("fixture", field=True)
+            argv = start.call_args.args[0]
+            self.assertEqual(argv[argv.index("fixture")+1:],
+                             ["/usr/bin/sudo", "-n", "-u", "process-monitor",
+                              "/usr/local/bin/process-monitor", "trends"])
+
     def test_rolling_window_and_summary_minimization(self):
         report = fixture()
         report["incidents"].append(dict(report["incidents"][0], id=2, last=NOW - 86401))

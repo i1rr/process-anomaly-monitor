@@ -10,7 +10,7 @@ from public_check import inspect
 class Publication(unittest.TestCase):
     def test_paths_and_data(self):
         for name in ("build/CMakeCache.txt", "output/reports/index.html", "docs/.env.dev",
-                     "APP/ADVISOR.JSON", "b/state/data", "x/old.sqlite3-wal", "out/raw"):
+                     "APP/ADVISOR.JSON", "b/state/data", "x/old.sqlite3-wal", "out/raw", "field-12.json"):
             self.assertTrue(inspect(name, b""), name)
         for data in (b"person@" + b"gmail.com", b"/home/" + b"fixture/file", b"C:\\Users\\" + b"tester\\file",
                      b'192.168.' + b'23.4', b"\0", b"-----BEGIN " + b"PRIVATE KEY-----"):

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.0-rc.7 · December 2026
+
+- Record continuous sample coverage and agent memory, thread and handle measurements on both platforms. Check manually classified high incidents against the first seven days of a frozen run.
+- Add a private two-host field report. Short runs, missing evidence and unresolved highs block qualification. The field check alone cannot authorize a release.
+
 ## 1.0.0-rc.6 · December 2026
 
 - Replaced the PowerShell review window with a compiled C# client. Each host loads independently. The inbox renders visible rows, groups repeated contexts and requests evidence on selection. Decisions remain per incident.

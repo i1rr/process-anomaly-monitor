@@ -1,6 +1,6 @@
 # Roadmap and v1.0 release checks
 
-**Architecture approved · [1.0.0-rc.6 in qualification](https://github.com/i1rr/process-anomaly-monitor/blob/main/docs/releases/1.0.0-rc.6.md).** [Review the proposal and decisions](docs/architecture-proposal.md). Current operation and limits are in the [README](README.md) and [security guide](SECURITY.md). This checklist tracks evidence. A target is pending until a linked result supports it.
+**Architecture approved · 1.0.0-rc.7 in [field qualification](docs/testing.md#field-qualification).** [Review the proposal and decisions](docs/architecture-proposal.md). Current operation and limits are in the [README](README.md) and [security guide](SECURITY.md). This checklist tracks evidence. A target is pending until a linked result supports it.
 
 ## Starting evidence
 

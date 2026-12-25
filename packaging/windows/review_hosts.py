@@ -30,12 +30,13 @@ def basename(path):
     return (path or "").replace("\\", "/").rsplit("/", 1)[-1][:96]
 
 
-def load_report(alias=None):
+def load_report(alias=None, *, field=False):
     from monitor import command, snapshots
 
+    operation = "trends" if field else "report"
     if alias is None:
         cmd = [str(PYTHON), "-I", "-B", str(RUNTIME / "scripts/agent.py"),
-               "report", "--state", str(ROOT / "state")]
+               operation, "--state", str(ROOT / "state")]
     else:
         if not isinstance(alias, str) or not alias:
             raise ValueError("invalid alias")
@@ -43,9 +44,55 @@ def load_report(alias=None):
         # process-supplied text, local paths or credentials enter the command.
         cmd = command("/usr/bin/sudo", alias, 1)[:-2]
         cmd[0] = str(Path(os.environ["SystemRoot"]) / "System32/OpenSSH/ssh.exe")
-        cmd += ["-n", "-u", "process-monitor", "/usr/local/bin/process-monitor", "report"]
-    with snapshots(cmd + ["--format", "json", "--limit", str(LIMIT)], 20) as pages:
+        cmd += ["-n", "-u", "process-monitor", "/usr/local/bin/process-monitor", operation]
+    with snapshots(cmd if field else cmd + ["--format", "json", "--limit", str(LIMIT)], 20) as pages:
         return next(pages)
+
+
+def field_check(data, version, now):
+    """Two-host preflight. A clear result still needs independent release evidence."""
+    from qualification import WEEK, GAUGES
+
+    field = data["field"]
+    if (field["version"] != version or data["running"] is not True
+            or data["decisions_intact"] is not True or field["holds"] != []):
+        return False
+    week = field["week"]
+    values = (data["checkpoint_age_s"], field["start"], field["last"], field["elapsed_s"],
+              field["samples"], field["max_gap_ms"], field["interval"], week["high"],
+              week["false_high"], week["confirmed"], week["unresolved"],
+              week["missing_high_since_start"])
+    if not all(type(n) is int and 0 <= n < 2**63 for n in values):
+        return False
+    for key in GAUGES:
+        a, b = field["initial"][key], field["recent"][key]
+        if not all(type(x) in (int, float) and 0 <= x < 2**63 for x in (a, b)):
+            return False
+        if b - a > (5 * 1024 * 1024 if key == "rss_bytes" else 0):
+            return False
+    return (data["checkpoint_age_s"] <= 120 and -5 <= now - field["last"] <= 120
+            and WEEK <= field["elapsed_s"] <= field["last"] - field["start"]
+            and 1 <= field["interval"] <= 15 and 0 < field["max_gap_ms"] <= 2000 * field["interval"]
+            and field["samples"] >= 1 + field["elapsed_s"] // (2 * field["interval"])
+            and week["high"] == week["false_high"] + week["confirmed"]
+            and week["false_high"] <= 1 and week["unresolved"] == week["missing_high_since_start"] == 0)
+
+
+def collect_field(alias, version, now):
+    result = dict(time=now, hosts={}, field_checks_clear=False)
+    checks = []
+    for name, target in (("Windows", None), ("Linux", alias)):
+        try:
+            if name == "Linux" and not target:
+                raise ValueError("no remote")
+            data = load_report(target, field=True)
+            checks.append(field_check(data, version, now))
+            result["hosts"][name] = data
+        except (KeyError, TypeError, ValueError, OSError, EOFError, StopIteration, RuntimeError,
+                RecursionError, subprocess.SubprocessError):
+            result["hosts"][name] = {"error": "Field evidence unavailable"}
+    result["field_checks_clear"] = checks == [True, True]
+    return result
 
 
 def summarize(report, now):
@@ -202,10 +249,27 @@ def generate(sources, now):
     return result, page.encode("utf-8")
 
 
-def main():
+def main(field=False):
     sys.path.insert(0, str(RUNTIME / "scripts"))
     from ledger import atomic_write, read_private, single_writer
     config = json.loads(read_private(ROOT / "review.json", 2048))
+    if field:
+        version = (RUNTIME / "VERSION").read_text(encoding="ascii").strip()
+        now = int(time.time())
+        folder = ROOT / "reports"
+        with single_writer(folder):
+            result = collect_field(config.get("ssh"), version, now)
+            # One snapshot per UTC date, in a bounded ring of private daily files.
+            path = folder / f"field-{(now // 86400) % 60:02d}.json"
+            raw = json.dumps(result, ensure_ascii=True, allow_nan=False).encode("ascii")
+            if len(raw) > 131072:
+                raise ValueError("oversized field evidence")
+            atomic_write(path, raw)
+        if sys.stdout is not None:
+            print(raw.decode("ascii"))
+        if any("error" in page for page in result["hosts"].values()):
+            return 3
+        return 0 if result["field_checks_clear"] else 4
     sources = [("Windows", load_report)]
     if config.get("ssh"):
         sources.append(("Linux", lambda: dict(load_report(config["ssh"]),
@@ -221,7 +285,9 @@ def main():
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] in (["--review-worker"], ["--test-worker"]):
+    if sys.argv[1:] == ["--field"]:
+        sys.exit(main(field=True))
+    elif sys.argv[1:] in (["--review-worker"], ["--test-worker"]):
         sys.path[:0] = [str(ROOT), str(RUNTIME / "scripts")]
         from review_window import serve
         sys.exit(serve(sys.argv[1] == "--test-worker"))

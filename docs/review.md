@@ -25,6 +25,8 @@ Future rules require a current covered checkpoint, an approved baseline, visible
 
 ## Continuous learning
 
+For [field qualification](testing.md#field-qualification), **Expected this time** on a high alert counts as a false high. Leave uncertain findings open or use **Investigate**. Only after confirming a genuine finding, begin the investigation reason with `Confirmed: ` and add the evidence. Undo an incorrect decision before changing it. No review is performed by the measurement process.
+
 For a private weekly summary, run `process-monitor trends` as the state owner, or `scripts/agent.py trends --state PATH` with the isolated runtime. The seven rolling 24-hour windows count retained incidents by opening time. Compare the number of snapshot findings with distinct contexts to identify repetition. Decision counts describe manual feedback. An empty window can mean missing data. Check checkpoint age, interruptions and eviction counts before interpreting changes. Output omits account names, paths, addresses, incident identifiers, free text and review notes.
 
 The active service records matching process runs and UTC start days from retained snapshot findings. In covered intervals it also samples workload context about every five minutes, allowing up to 512 roles per sample. High and suspicious processes are excluded from the resource reference. The bounded hourly series keeps the highest sampled CPU and corresponding memory for each observed image, parent, file and privilege relationship. The inbox displays the median and observed hours. This is sparse context for the reviewer. Gaps, sleep, capacity limits, short processes and missing permissions reduce the available evidence.

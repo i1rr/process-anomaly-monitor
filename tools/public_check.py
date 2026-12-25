@@ -25,7 +25,7 @@ PATTERNS = {
 def inspect(name, data):
     *folders, leaf = name.replace("\\", "/").casefold().split("/")
     if (any(f in FOLDERS or f.startswith("build-") for f in folders) or leaf in BLOCKED
-            or leaf.startswith(".env") or ".sqlite" in leaf or leaf.endswith(SUFFIXES)):
+            or leaf.startswith((".env", "field-")) or ".sqlite" in leaf or leaf.endswith(SUFFIXES)):
         return "local state, build or credential file"
     if b"\0" in data or len(data) > 2**21:
         return "binary or oversized file"

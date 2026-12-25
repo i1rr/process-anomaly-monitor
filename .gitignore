@@ -52,6 +52,7 @@ routes.json
 advisor.json
 review.json
 report.html
+field-*.json
 candidate.json
 baseline.json
 previous.json
