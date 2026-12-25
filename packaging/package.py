@@ -28,6 +28,17 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def windows_inbox():
+    compiler = Path(os.environ["SystemRoot"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+    with tempfile.TemporaryDirectory() as tmp:
+        target = Path(tmp) / "ProcessReview.exe"
+        subprocess.run([str(compiler), "/nologo", "/target:winexe", "/platform:x64", "/optimize+",
+                        "/warnaserror+", "/reference:System.Windows.Forms.dll", "/reference:System.Drawing.dll",
+                        "/reference:System.Web.Extensions.dll", "/out:" + str(target),
+                        str(ROOT / "packaging/windows/ProcessReview.cs")], check=True, cwd=tmp)
+        return target.read_bytes()
+
+
 def runtime(path):
     if path:
         data = path.read_bytes()
@@ -91,11 +102,12 @@ def package(build, output, archive):
     else:
         paths.append("docs/windows-user.md")
         paths.extend("packaging/windows/" + name for name in (
-            "review_hosts.py", "review_window.py", "ProcessReview.ps1", "user_monitor.py"))
+            "review_hosts.py", "review_window.py", "user_monitor.py"))
     files = {p: (ROOT / p).read_bytes().replace(b"\r\n", b"\n") for p in paths}
     binary = NATIVE + (".exe" if windows else "")
     files[binary] = (build / binary).read_bytes()
     if windows:
+        files["packaging/windows/ProcessReview.exe"] = windows_inbox()
         files.update(runtime(archive))
         files["monitor-service.exe"] = (build / "monitor-service.exe").read_bytes()
         files["install.ps1"] = (ROOT / "packaging/windows/install.ps1").read_bytes()

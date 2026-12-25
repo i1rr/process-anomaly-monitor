@@ -6,6 +6,7 @@ import queue
 import subprocess
 import threading
 import sqlite3
+import sys
 
 from inbox import Inbox, list_local
 from ledger import decode, encode, read_private
@@ -50,10 +51,8 @@ def sources(config):
     return hosts
 
 
-def respond(box, req):
-    if req["op"] == "detail":
-        return {"details": box.items[req["key"]][3]["details"]}
-    result = box.handle(req)
+def respond(box, req, peers=()):
+    result = box.handle({"op": "refresh"} if req["op"] == "refresh" else req, peers)
     if req["op"] == "refresh":
         # Navigation only. The decision interface still resolves one host and one ID.
         rows = []
@@ -63,8 +62,13 @@ def respond(box, req):
                              event.get("image"), event.get("reasons"), event.get("source"),
                              event.get("listener"), event.get("event")])
             parent = (event.get("parent") or "").replace("\\", "/").split("/")[-1]
-            rows.append(dict({k: v for k, v in item.items() if k != "details"},
-                             family=family, parent=encode(parent[:96])[1:-1]))
+            # Group only matching, unreviewed contexts. The family filter is
+            # deliberately broader and can never be used as a decision key.
+            group = item["key"]
+            if (item["status"] == "open" and event.get("scope") and not item["proposal"]
+                    and not event.get("details_truncated")):
+                group = digest([family, event["scope"], event.get("cpu_band")])
+            rows.append(dict(item, family=family, group=group, parent=encode(parent[:96])[1:-1]))
         counts = Counter(row["family"] for row in rows)
         for row in rows:
             row["related"] = counts[row["family"]]
@@ -72,30 +76,52 @@ def respond(box, req):
     return result
 
 
-def launch(smoke=False):
+def serve(smoke=False):
+    """One serialized queue per host. Slow SSH cannot block local reads or decisions."""
     config = decode(read_private(ROOT/"review.json", 2048).decode("utf-8"))
-    box = Inbox(sources(config), ROOT/"advisor.json")
-    program = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
-    args = [str(program), "-NoLogo", "-NoProfile", "-STA", "-File", str(ROOT/"ProcessReview.ps1")]
-    if smoke:
-        args.append("-SelfTest")
-    with subprocess.Popen(args, cwd=ROOT, creationflags=subprocess.CREATE_NO_WINDOW,
-                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as gui:
+    write_lock = threading.Lock()
+    snapshots = {}
+    queues = {}
+
+    def send(seq, payload):
+        raw = encode(dict(payload, seq=seq)).encode("ascii") + b"\n"
+        with write_lock:
+            sys.stdout.buffer.write(raw)
+            sys.stdout.buffer.flush()
+
+    def work(host, source, requests):
+        box = Inbox({host: source}, ROOT/"advisor.json")
+        while True:
+            seq, req = requests.get()
+            try:
+                if smoke and req.get("op") not in ("refresh", "detail"):
+                    raise ValueError("read only")
+                peer = "Linux" if host == "Windows" else "Windows"
+                response = respond(box, req, snapshots.get(peer, ()))
+                if req["op"] == "refresh":
+                    snapshots[host] = tuple(entry[2] for entry in box.items.values())
+                elif req["op"] == "decide":
+                    snapshots[host] = ()
+            except (sqlite3.Error, ValueError, KeyError, OSError, EOFError, TypeError, RuntimeError, StopIteration,
+                    subprocess.SubprocessError, RecursionError, OverflowError):
+                response = {"error": "No confirmation. Refresh the host and check History before retrying."}
+            send(seq, response)
+
+    for name, source in sources(config).items():
+        queues[name] = queue.Queue(maxsize=12)
+        threading.Thread(target=work, args=(name, source, queues[name]), daemon=True).start()
+    while raw := sys.stdin.buffer.readline(8193):
+        if len(raw) > 8192:
+            return 1
+        req = decode(raw.decode("utf-8-sig"))
+        seq, host = req.pop("seq"), req.pop("host")
+        if type(seq) is not int or host not in ("Windows", "Linux"):
+            return 1
+        if host not in queues:
+            send(seq, {"disabled": True})
+            continue
         try:
-            while raw := gui.stdout.readline(8193):
-                if len(raw) > 8192:
-                    raise ValueError("invalid request")
-                try:
-                    req = decode(raw.decode("utf-8-sig"))
-                    if smoke and req.get("op") not in ("refresh", "detail"):
-                        raise ValueError("read only")
-                    response = respond(box, req)
-                except (sqlite3.Error, ValueError, KeyError, OSError, EOFError, TypeError, RuntimeError, StopIteration,
-                        subprocess.SubprocessError, RecursionError, OverflowError):
-                    response = {"error": "No confirmation. Refresh before retrying. Check the host, preview age and settings."}
-                gui.stdin.write(encode(response).encode("ascii") + b"\n")
-                gui.stdin.flush()
-            return gui.wait(timeout=5)
-        finally:
-            if gui.poll() is None:
-                gui.kill()
+            queues[host].put_nowait((seq, req))
+        except queue.Full:
+            send(seq, {"error": "Requests pending. Refresh and check History."})
+    return 0

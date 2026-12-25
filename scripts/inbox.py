@@ -36,7 +36,7 @@ def guidance(row):
     return " ".join(lines)
 
 
-def presentation(host, report, row, writable):
+def presentation(host, row, writable, *, detail=False):
     event, review = row["evidence"], row.get("review", {})
     reasons = event.get("reasons") or [row["event"]]
     title = (event.get("image") or event.get("listener") or row["event"]).replace("\\", "/").split("/")[-1]
@@ -48,14 +48,20 @@ def presentation(host, report, row, writable):
             or state not in (*OPEN, "expected", "remembered", "session", "deferred", "monitor")
             or not isinstance(actions, list) or not all(k in LABELS for k in actions)):
         raise ValueError("invalid review")
+    if not detail:
+        return dict(key=f"{host}/{number}", host=host, number=number, level=row["severity"], status=state,
+                    program=label, signals=quoted(", ".join(reasons).replace("_", " "))[1:-1][:160],
+                    actions=actions, proposal=bool({"remember", "session"}.intersection(actions)),
+                    when=stamp(row["last"]))
     learned = review.get("learning", {})
+    hits = int(row["hits"])
     lines = [f"{host}   #{number}   {row['severity'].upper()}   {state.upper()}",
-             f"{stamp(row['last'])} UTC    {int(row['hits'])} observations",
+             f"{stamp(row['last'])} UTC    {hits} observation{'s' if hits != 1 else ''}",
              "", guidance(row), "", "Program  " + quoted(event.get("image")),
              "Parent   " + quoted(event.get("parent")),
              "Signals  " + quoted(reasons)]
     if learned:
-        lines += ["", f"Observed across {int(learned['runs'])} process runs on {int(learned['days'])} UTC start days.",
+        lines += ["", f"Matching runs   {int(learned['runs'])}     Days observed (UTC)   {int(learned['days'])}",
                   "A previous run was reviewed." if learned.get("reviewed_example") else
                   "No earlier example confirmed before the latest run."]
     if "preview" in review:
@@ -76,11 +82,7 @@ def presentation(host, report, row, writable):
     if not {"remember", "session"}.intersection(actions):
         lines += ["", "No new future rule available. A review applies to this occurrence only."]
     lines += ["", "Local evidence", json.dumps(event, ensure_ascii=True, indent=2, sort_keys=True)]
-    return dict(key=f"{host}/{number}", host=host, number=number, level=row["severity"], status=state,
-                program=label, signals=quoted(", ".join(reasons).replace("_", " "))[1:-1][:160],
-                details="\r\n".join(lines), actions=actions,
-                proposal=bool({"remember", "session"}.intersection(actions)),
-                when=stamp(row["last"]))
+    return "\r\n".join(lines)
 
 
 def list_local(root, limit=1000, number=None):
@@ -113,7 +115,7 @@ class Inbox:
                 rows = report["incidents"]
                 if len(rows) > 1000:
                     raise ValueError("page too large")
-                page = [presentation(host, report, row, bool(submit)) for row in rows]
+                page = [presentation(host, row, bool(submit)) for row in rows]
                 if len({x["key"] for x in page}) != len(rows):
                     raise ValueError("duplicate incident")
                 warnings = list(health["warnings"])
@@ -138,14 +140,17 @@ class Inbox:
         return dict(items=items, messages=messages, history="\r\n".join(sorted(log, reverse=True)),
                     ai=self.path.is_file())
 
-    def handle(self, req):
+    def handle(self, req, peers=()):
         if req == {"op": "refresh"}:
             return self.refresh()
         host, health, row, item = self.items[req["key"]]
         op = req["op"]
+        if op == "detail":
+            return {"details": presentation(host, row, bool(self.sources[host][1]), detail=True)}
         if op == "preview":
             cfg = advisor.settings(self.path)
             others = [other for name, _, other, _ in self.items.values() if name != host]
+            others.extend(peers)
             facts = advisor.facts(row, health, others)
             self.confirm = (req["key"], cfg, facts)
             return dict(prompt=f"Send these categories to {cfg['endpoint']} using {cfg['model']}?\n"
@@ -186,7 +191,7 @@ def interactive(root, number=None):
     if key not in box.items:
         raise ValueError("use inbox --id NUMBER for older incidents")
     item = box.items[key][3]
-    print(item["details"])
+    print(box.handle(dict(op="detail", key=key))["details"])
     options = item["actions"] + (["ai"] if page["ai"] else [])
     if not options:
         return

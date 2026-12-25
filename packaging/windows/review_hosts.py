@@ -221,10 +221,15 @@ def main():
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] in (["--inbox"], ["--test-inbox"]):
+    if sys.argv[1:] in (["--review-worker"], ["--test-worker"]):
         sys.path[:0] = [str(ROOT), str(RUNTIME / "scripts")]
-        from review_window import launch
-        sys.exit(launch(sys.argv[1] == "--test-inbox"))
+        from review_window import serve
+        sys.exit(serve(sys.argv[1] == "--test-worker"))
+    elif sys.argv[1:] in (["--inbox"], ["--test-inbox"]):
+        args = [str(RUNTIME/"packaging/windows/ProcessReview.exe")]
+        if sys.argv[1] == "--test-inbox":
+            args.append("--self-test")
+        sys.exit(subprocess.run(args, cwd=ROOT).returncode)
     elif sys.argv[1:] in (["--open"], ["--refresh"]):
         # Open only freshly generated HTML. A failed host still gets its own card.
         rc = subprocess.run([str(PYTHON), "-I", "-B", str(Path(__file__).resolve())],

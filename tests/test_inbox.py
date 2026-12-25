@@ -4,6 +4,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 import subprocess
 import io
+import queue
 import sqlite3
 import sys
 import tempfile
@@ -174,6 +175,8 @@ class Cases(unittest.TestCase):
         self.assertTrue(all(i["related"] == 2 for i in items))
         self.assertEqual(len({i["family"] for i in items}), 2)
         self.assertTrue(all("details" not in i for i in items))
+        self.assertTrue(all("details" not in entry[3] for entry in self.box.items.values()))
+        self.assertIn("Local evidence", review_window.respond(self.box, {"op": "detail", "key": "Windows/1"})["details"])
         with self.assertRaises(KeyError):
             self.box.handle(dict(op="decide", action="expected", key=items[0]["family"], reason="test"))
         self.box.handle(dict(op="decide", key="Windows/1", action="expected", reason="test"))
@@ -196,6 +199,43 @@ class Cases(unittest.TestCase):
         self.assertEqual([r["id"] for r in totals["flags"]], [2, 3])
         self.assertIn("1,000 of 1,203", str(totals["warnings"]))
         self.assertIn("1201 review", review_hosts.card("Windows", totals, rows))
+
+    def test_remote_delay_cannot_stall_local_evidence(self):
+        requests, responses = queue.Queue(), queue.Queue()
+        waiting, done = threading.Event(), threading.Event()
+        def fetch():
+            waiting.set()
+            if not done.wait(10):
+                raise TimeoutError()
+            return inbox.list_local(self.folder)
+        def read(_):
+            line = requests.get(timeout=10)
+            return (encode(line)+"\n").encode() if line else b""
+        source = dict(self.box.sources, Linux=(fetch, None))
+        incoming, outgoing = MagicMock(), MagicMock()
+        incoming.buffer.readline.side_effect = read
+        outgoing.buffer.write.side_effect = lambda data: responses.put(decode(data))
+        with patch.object(review_window, "sources", return_value=source), \
+             patch.object(review_window, "read_private", return_value=b"{}"), \
+             patch("sys.stdin", incoming), patch("sys.stdout", outgoing):
+            server = threading.Thread(target=review_window.serve, args=(True,), daemon=True)
+            server.start()
+            try:
+                requests.put(dict(seq=1, host="Linux", op="refresh"))
+                self.assertTrue(waiting.wait(3))
+                requests.put(dict(seq=2, host="Windows", op="refresh", key="", action="", reason=""))
+                self.assertEqual(responses.get(timeout=3)["seq"], 2)
+                requests.put(dict(seq=3, host="Windows", op="detail", key="Windows/1"))
+                self.assertIn("Local evidence", responses.get(timeout=3)["details"])
+                requests.put(dict(seq=4, host="Windows", op="decide", key="Windows/1", action="expected"))
+                self.assertIn("error", responses.get(timeout=3))
+                done.set()
+                self.assertEqual(responses.get(timeout=3)["seq"], 1)
+            finally:
+                done.set()
+                requests.put(None)
+                server.join(5)
+        self.assertFalse(history(self.log.db))
 
 
 if __name__ == "__main__":

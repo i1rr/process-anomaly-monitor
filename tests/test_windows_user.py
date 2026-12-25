@@ -9,9 +9,6 @@ import time
 import unittest
 
 
-SOURCE = Path(__file__).resolve().parents[1] / "packaging/windows"
-
-
 @unittest.skipUnless(sys.platform == "win32" and __name__ == "__main__", "requires a Windows package")
 class UserInstall(unittest.TestCase):
     def test_run_refresh_and_pause(self):
@@ -21,8 +18,8 @@ class UserInstall(unittest.TestCase):
             shutil.copytree(package, runtime)
             for name in ("state", "reports"):
                 (home / name).mkdir(mode=0o700)
-            for name in ("review_hosts.py", "user_monitor.py", "review_window.py", "ProcessReview.ps1"):
-                shutil.copyfile(SOURCE / name, home / name)
+            for name in ("review_hosts.py", "user_monitor.py", "review_window.py"):
+                shutil.copyfile(runtime / "packaging/windows" / name, home / name)
             (home / "review.json").write_text("{}", encoding="utf-8")
             py = [str(runtime / "python/pythonw.exe"), "-I", "-B"]
             native = subprocess.Popen([*py, home / "user_monitor.py"], cwd=home)
