@@ -1,5 +1,6 @@
 #include "snapshot.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <fstream>
 #include <iostream>
@@ -9,6 +10,8 @@
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#elif defined(__linux__)
+#include <unistd.h>
 #endif
 
 namespace fs = std::filesystem;
@@ -31,7 +34,20 @@ std::size_t resource_count() {
 }
 
 void check_resources() {
-    require(!monitor::collect().processes.empty(), "collector warmup");
+    const auto initial = monitor::collect();
+#ifdef _WIN32
+    const auto self = GetCurrentProcessId();
+#else
+    const auto self = static_cast<std::uint32_t>(::getpid());
+#endif
+    const auto match = std::find_if(initial.processes.begin(), initial.processes.end(),
+                                    [self](const auto& process) { return process.pid == self; });
+    require(match != initial.processes.end(), "collector visible to itself");
+    require(match->start && match->threads && *match->threads && match->rss_bytes &&
+            match->read_bytes && match->write_bytes && match->handles, "live resource counters");
+#ifdef _WIN32
+    require(match->account && match->account->starts_with("S-1-"), "collector SID");
+#endif
     const auto before = resource_count();
     const auto start = std::chrono::steady_clock::now();
     std::size_t rows = 0;
@@ -51,6 +67,29 @@ void check_resources() {
     require(after <= before + 2, "handle or descriptor count grew across 100 scans");
 }
 
+void check_bounds() {
+    monitor::Endpoints addresses;
+    require(monitor::add_endpoint(addresses, "tcp:[::1]:80"), "first endpoint");
+    require(monitor::add_endpoint(addresses, "tcp:[::1]:80") && addresses->size() == 1,
+            "duplicate endpoint");
+    for (std::size_t i = 1; i < monitor::max_endpoints; ++i)
+        require(monitor::add_endpoint(addresses, "udp:127.0.0.1:" + std::to_string(i)), "endpoint capacity");
+    require(!monitor::add_endpoint(addresses, "udp:[::1]:9999"), "endpoint limit");
+
+    monitor::Snapshot burst;
+    for (std::uint32_t i = 1; i <= 48; ++i) {
+        monitor::Process p;
+        p.pid = i;
+        p.path.assign(32768, '\n');
+        require(burst.append(std::move(p)), "before escaping");
+    }
+    std::ostringstream output;
+    monitor::write_snapshot(output, burst, 5000, 17);
+    require(output.view().size() + 2 <= monitor::max_frame &&
+            output.view().ends_with("],\"truncated\":true}"), "bounded complete frame");
+    require(output.view().find("\"seq\":17") != std::string::npos, "sequence number");
+}
+
 struct Fixture {
     fs::path root = fs::temp_directory_path() /
         ("monitor-proc-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -66,12 +105,52 @@ struct Fixture {
         std::ofstream(root / pid / "stat", std::ios::binary) << pid << ' ' << stat;
     }
 };
+
+#ifdef __linux__
+void check_sockets(Fixture& proc) {
+    fs::create_directories(proc.root / "net");
+    fs::create_directories(proc.root / "self/ns");
+    fs::create_directories(proc.root / "72/ns");
+    fs::create_directories(proc.root / "72/fd");
+    fs::create_symlink("net:[11]", proc.root / "self/ns/net");
+    fs::create_symlink("net:[11]", proc.root / "72/ns/net");
+    fs::create_symlink("socket:[123]", proc.root / "72/fd/4");
+    fs::create_symlink("socket:[123]", proc.root / "72/fd/5");
+    fs::create_symlink("socket:[456]", proc.root / "72/fd/6");
+    fs::create_symlink("socket:[789]", proc.root / "72/fd/7");
+    fs::create_symlink("/not-opened", proc.root / "72/fd/8");
+    for (const auto* protocol : {"tcp", "udp", "tcp6", "udp6"})
+        std::ofstream(proc.root / "net" / protocol) << " sl local_address rem_address st ... inode\n";
+    std::ofstream(proc.root / "net/tcp", std::ios::app)
+        << " 0: 00000000:1F90 00000000:0000 0A 0:0 0:0 0 10 0 123\n"
+        << " 1: 00000000:1234 00000000:01BB 01 0:0 0:0 0 10 0 456\n";
+    std::ofstream(proc.root / "net/udp6", std::ios::app)
+        << " 2: 00000000000000000000000000000000:0035 00000000000000000000000000000000:0000 07 "
+        << "0:0 0:0 0 10 0 789\n";
+    auto data = monitor::read_proc(proc.root, 100);
+    require(data.processes.size() == 1 && !data.net_limited, "complete network tables");
+    const auto& p = data.processes.front();
+    require(p.handles == 5 && p.listeners && p.listeners->size() == 2, "descriptor count and sharing");
+    require(std::find(p.listeners->begin(), p.listeners->end(), "tcp:0.0.0.0:8080") != p.listeners->end(),
+            "TCP listener");
+    require(std::find(p.listeners->begin(), p.listeners->end(), "udp:[::]:53") != p.listeners->end(),
+            "UDP bind");
+    require(p.peers && p.peers->size() == 1 && p.peers->front() == "tcp:0.0.0.0:443", "TCP peer");
+    fs::remove(proc.root / "72/ns/net");
+    fs::create_symlink("net:[12]", proc.root / "72/ns/net");
+    std::ofstream(proc.root / "net/tcp6", std::ios::app) << "invalid row\n";
+    const auto limited = monitor::read_proc(proc.root, 100);
+    require(limited.net_limited && !limited.processes.at(0).listeners &&
+            !limited.processes.at(0).peers, "namespace and malformed input");
+}
+#endif
 }
 
 int main() try {
     Fixture proc;
     proc.add("72", "(two ) names\n) R 20 0 0 0 -1 0 0 0 0 0 24 6 0 0 20 0 1 0 991 99");
-    std::ofstream(proc.root / "72/status") << "Name:\ttest\nUid:\t1000\t42\t42\t42\n";
+    std::ofstream(proc.root / "72/status") << "Name:\ttest\nUid:\t1000\t42\t42\t42\nVmRSS:\t23 kB\n";
+    std::ofstream(proc.root / "72/io") << "read_bytes: 1234\nwrite_bytes: 5678\n";
 #ifdef __linux__
     fs::create_symlink("/opt/a b", proc.root / "72/exe");
 #endif
@@ -84,6 +163,8 @@ int main() try {
     auto& p = data.processes.front();
     require(p.name == "two ) names\n" && p.pid == 72 && p.ppid == 20, "stat identity");
     require(p.start == 991u && p.cpu_us == 300000u && p.euid == 42u, "stat counters");
+    require(p.threads == 1 && p.rss_bytes == 23 * 1024 && p.read_bytes == 1234 && p.write_bytes == 5678,
+            "process resource counters");
 #ifdef __linux__
     require(p.path == "/opt/a b", "exe symlink");
 #else
@@ -97,6 +178,13 @@ int main() try {
     require(line.find('\n') == std::string::npos, "frame injection");
     require(line.find("a\\\"b\\\\c\\u000a\\ufffdé") != std::string::npos, "path escaping");
     require(line.find("\"euid\":null") != std::string::npos, "missing counter");
+    require(line.find("\"version\":2") != std::string::npos &&
+            line.find("\"listeners\":null,\"peers\":null") != std::string::npos,
+            "unavailable network state");
+#ifdef __linux__
+    check_sockets(proc);
+#endif
+    check_bounds();
     check_resources();
     return 0;
 } catch (const std::exception& e) {

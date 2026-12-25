@@ -24,13 +24,15 @@ int main(int argc, char** argv) try {
         return argc == 2 && std::string_view(argv[1]) == "--help" ? 0 : 2;
     }
 
+    std::uint64_t sequence = 0;
     do {
         const auto now = steady_clock::now();
         const auto snapshot = monitor::collect();
         if (snapshot.processes.empty()) {
             throw std::runtime_error("no processes visible");
         }
-        monitor::write_snapshot(std::cout, snapshot, duration_cast<milliseconds>(now.time_since_epoch()).count());
+        monitor::write_snapshot(std::cout, snapshot, duration_cast<milliseconds>(now.time_since_epoch()).count(),
+                                ++sequence);
         std::cout << std::endl;
         if (!std::cout) return 1;
         if (!once) std::this_thread::sleep_until(now + seconds(interval));

@@ -1,6 +1,9 @@
 #include "snapshot.hpp"
 
+#include <algorithm>
 #include <ostream>
+#include <sstream>
+#include <utility>
 #include <string_view>
 
 namespace monitor {
@@ -45,32 +48,117 @@ void number(std::ostream& out, std::optional<T> value) {
     if (value) out << *value;
     else out << "null";
 }
+
+void optional_text(std::ostream& out, const std::optional<std::string>& value) {
+    if (value) write_string(out, *value);
+    else out << "null";
 }
 
-void write_snapshot(std::ostream& out, const Snapshot& data, std::int64_t monotonic_ms) {
+void endpoints(std::ostream& out, const Endpoints& group) {
+    if (!group) {
+        out << "null";
+        return;
+    }
+    out << '[';
+    bool first = true;
+    for (const auto& address : *group) {
+        if (!first) out << ',';
+        first = false;
+        write_string(out, address);
+    }
+    out << ']';
+}
+
+void write_process(std::ostream& out, const Process& p) {
+    out << "{\"pid\":" << p.pid << ",\"ppid\":" << p.ppid << ",\"name\":";
+    write_string(out, p.name);
+    out << ",\"path\":";
+    write_string(out, p.path);
+    out << ",\"start\":";
+    number(out, p.start);
+    out << ",\"cpu_us\":";
+    number(out, p.cpu_us);
+    out << ",\"euid\":";
+    number(out, p.euid);
+    out << ",\"rss_bytes\":";
+    number(out, p.rss_bytes);
+    out << ",\"threads\":";
+    number(out, p.threads);
+    out << ",\"handles\":";
+    number(out, p.handles);
+    out << ",\"read_bytes\":";
+    number(out, p.read_bytes);
+    out << ",\"write_bytes\":";
+    number(out, p.write_bytes);
+    out << ",\"account\":";
+    optional_text(out, p.account);
+    out << ",\"file_id\":";
+    optional_text(out, p.file_id);
+    out << ",\"listeners\":";
+    endpoints(out, p.listeners);
+    out << ",\"peers\":";
+    endpoints(out, p.peers);
+    out << '}';
+}
+}
+
+bool add_endpoint(Endpoints& group, const std::string& endpoint) {
+    if (!group) group.emplace();
+    if (std::find(group->begin(), group->end(), endpoint) != group->end()) return true;
+    if (group->size() >= max_endpoints) return false;
+    group->push_back(endpoint);
+    return true;
+}
+
+bool Snapshot::append(Process&& process) {
+    auto bytes = process.name.size() + process.path.size();
+    if (process.file_id) bytes += process.file_id->size();
+    if (process.account) bytes += process.account->size();
+    for (const auto* group : {&process.listeners, &process.peers}) {
+        if (*group) {
+            for (const auto& endpoint : **group) bytes += sizeof(std::string) + endpoint.size();
+        }
+    }
+    if (processes.size() >= max_processes || bytes > max_frame - text_bytes) {
+        truncated = true;
+        return false;
+    }
+    text_bytes += bytes;
+    processes.push_back(std::move(process));
+    return true;
+}
+
+void write_snapshot(std::ostream& out, const Snapshot& data, std::int64_t monotonic_ms,
+                    std::uint64_t sequence) {
 #ifdef _WIN32
     constexpr auto platform = "windows";
 #else
     constexpr auto platform = "linux";
 #endif
-    out << "{\"version\":1,\"platform\":\"" << platform << "\",\"time_ms\":" << monotonic_ms
-        << ",\"skipped\":" << data.skipped << ",\"processes\":[";
-    bool first = true;
+    std::ostringstream row;
+    row.exceptions(std::ios::badbit | std::ios::failbit);
+    row << "{\"version\":2,\"platform\":\"" << platform << "\",\"time_ms\":" << monotonic_ms
+        << ",\"seq\":" << sequence << ",\"boot_id\":";
+    optional_text(row, data.boot_id);
+    row << ",\"skipped\":" << data.skipped << ",\"net_limited\":" << (data.net_limited ? "true" : "false")
+        << ",\"processes\":[";
+    out << row.view();
+    // Reserve the closing fields and the newline (CRLF on Windows).
+    std::size_t used = row.view().size() + 32;
+    bool truncated = data.truncated;
+    std::size_t written = 0;
     for (const auto& p : data.processes) {
-        if (!first) out << ',';
-        first = false;
-        out << "{\"pid\":" << p.pid << ",\"ppid\":" << p.ppid << ",\"name\":";
-        write_string(out, p.name);
-        out << ",\"path\":";
-        write_string(out, p.path);
-        out << ",\"start\":";
-        number(out, p.start);
-        out << ",\"cpu_us\":";
-        number(out, p.cpu_us);
-        out << ",\"euid\":";
-        number(out, p.euid);
-        out << '}';
+        row.str("");
+        if (written) row << ',';
+        write_process(row, p);
+        if (written >= max_processes || used + row.view().size() > max_frame) {
+            truncated = true;
+            break;
+        }
+        used += row.view().size();
+        out << row.view();
+        ++written;
     }
-    out << "]}";
+    out << "],\"truncated\":" << (truncated ? "true" : "false") << '}';
 }
 }
