@@ -23,10 +23,14 @@ def verified_sample(root):
     from ledger import atomic_write, encode
     path = (Path(os.environ["SystemRoot"]) / "System32/where.exe" if os.name == "nt"
             else Path("/usr/bin/true"))
-    key = path.as_posix().lower()
+    # Some distributions implement true as a link to a multicall binary.
+    # Pin its canonical target in the fixture. The verifier must reject links.
+    path = path.resolve(strict=True)
+    key = path.as_posix().lower() if os.name == "nt" else path.as_posix()
     proof = dict(source="Local test fixture", sha256=hashlib.sha256(path.read_bytes()).hexdigest())
     atomic_write(root / "packages.json", encode({key: proof}).encode())
-    assert r.provenance.verify(root)["verified"] == 1
+    result = r.provenance.verify(root)
+    assert result["verified"] == 1, (path.name, result)
     return dict(path=key, file_id=r.provenance.measure(key)[0])
 
 
