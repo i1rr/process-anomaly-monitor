@@ -259,6 +259,13 @@ class Service:
                         if self.args.once:
                             return 0
             except (EOFError, OSError, ValueError) as exc:
+                # With socket activation systemd can stop the native sampler
+                # just before SIGTERM reaches the observer. Allow one poll
+                # interval for that stop request before declaring an outage.
+                if isinstance(exc, (EOFError, ConnectionError)):
+                    self.supervisor.shutdown.wait(0.25)
+                if self.supervisor.stopping():
+                    return 0
                 if isinstance(exc, OSError) and exc.errno is not None:
                     raise
                 self.detector.reset()

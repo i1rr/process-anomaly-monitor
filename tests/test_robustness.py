@@ -192,6 +192,30 @@ class ServiceFaults(unittest.TestCase):
         with patch("runtime.EventSource", return_value=feed):
             return Service(args, reference(), "Fixture", supervisor, log, Delivery("fixture", {}))
 
+    def interrupted(self, planned):
+        service = self.service(self.log)
+        service.args.collector = self.root / "fixture"
+        service.args.socket = None
+        service.args.once = True
+        service.supervisor.shutdown.wait.side_effect = lambda _: setattr(
+            service.supervisor.stopping, "return_value", planned)
+        with patch("runtime.snapshots", side_effect=EOFError("fixture")):
+            result = service.run()
+        service.supervisor.shutdown.wait.assert_called_once_with(0.25)
+        service.shutdown()
+        return result, [row["event"] for row in entries(self.log.db)]
+
+    def test_collector_eof_during_planned_stop_is_quiet(self):
+        self.assertEqual(self.interrupted(True), (0, ["monitor_started"]))
+        self.assertFalse(self.log.next_delivery("webhook", int(time.time())))
+
+    def test_unexpected_collector_eof_still_queues_a_failure(self):
+        result, events = self.interrupted(False)
+        self.assertEqual(result, 1)
+        self.assertIn("monitor_offline", events)
+        self.assertEqual(self.log.next_delivery("webhook", int(time.time()))[0]["counts"],
+                         {"monitor_offline": 1})
+
     def test_partial_coverage_is_visible_with_a_working_listener_table(self):
         service = self.service(self.log)
         service.accept(dict(snapshot(0, peers=None, listeners=None), tcp_listeners=["tcp:0.0.0.0:80"]))

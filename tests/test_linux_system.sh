@@ -170,6 +170,11 @@ with tempfile.TemporaryDirectory(prefix="monitor-system-") as scratch:
         assert not (units / listener).exists() and not (units / helper).exists()
         call("sh", installer, "rollback", "--system-scope")
         assert sock.exists() and coverage()[0] > before
+        call("systemctl", "restart", unit)
+        assert coverage()[0] > before
+        journal = json.loads(call(cli, "export", "--after", "0", user=agent))
+        assert journal["running"]
+        assert not any(kind in ("monitor_offline", "restart_gap") for _, kind, _ in journal["records"])
     finally:
         if (root / "current").is_symlink():
             call("sh", installer, "uninstall")
