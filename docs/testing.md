@@ -1,6 +1,6 @@
 # Candidate test report
 
-These are measurements from the 1.0.0-rc.1 development cycle. Results describe specific runs. The [roadmap](../ROADMAP.md) lists release targets and open verification. Private operational data is excluded.
+These are measurements from the 1.0.0 candidate cycle. Results describe specific runs. The [release records](https://github.com/i1rr/process-anomaly-monitor/tree/main/docs/releases) contain per-build evidence. The [roadmap](../ROADMAP.md) lists release targets and open verification. Private operational data is excluded.
 
 ## Automated checks
 

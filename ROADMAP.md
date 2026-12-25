@@ -1,6 +1,6 @@
 # Roadmap and v1.0 release checks
 
-**Architecture approved · 1.0.0-rc.2 in qualification.** [Review the proposal and decisions](docs/architecture-proposal.md). Current operation and limits are in the [README](README.md) and [security guide](SECURITY.md). This checklist tracks evidence. A target is pending until a linked result supports it.
+**Architecture approved · 1.0.0-rc.3 in qualification.** [Review the proposal and decisions](docs/architecture-proposal.md). Current operation and limits are in the [README](README.md) and [security guide](SECURITY.md). This checklist tracks evidence. A target is pending until a linked result supports it.
 
 ## Starting evidence
 
@@ -81,7 +81,8 @@ For initial sizing, assume 500 visible processes, a 5-second snapshot interval, 
 ### 6 · Field validation
 
 - [x] Complete the read-only Linux compatibility and visibility assessment and local Windows test run. Keep site-specific results outside the repository.
-- [ ] Verify startup, scope, restart, report availability and sustained resource cost on the selected target. No unrelated policy changes or forced production reboots.
+- [x] Verify Linux startup, scope, private state, upgrade, restart continuity and detection through a private report with a temporary loopback listener. Keep the operational report private.
+- [ ] Establish sustained resource cost. No unrelated policy changes or forced production reboots.
 - [ ] Where enabled, verify an independent physical observer and actual provider receipt during a planned connectivity interruption.
 
 ### 7 · Proposed v1.0.0

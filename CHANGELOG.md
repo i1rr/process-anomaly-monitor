@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.0-rc.3 · December 2026
+
+- Fixed a race in which an intentional service stop could produce a collector outage alert. Unexpected stream loss still generates an incident and schedules delivery.
+- Displayed per-signal coverage and the Linux TCP listener count on the private report overview. Existing RC2 profiles and incident history remain compatible.
+
 ## 1.0.0-rc.2 · December 2026
 
 - Improved file identity and descriptor counts across Linux service sandboxes without adding privileges.

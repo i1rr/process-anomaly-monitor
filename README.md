@@ -2,11 +2,11 @@
 
 A read-only process monitor for Linux and Windows. Run it on one machine with **no account, cloud service or open network port**. It records changes locally, writes a private HTML report and optionally sends summaries. It never stops, suspends or quarantines monitored programs.
 
-**1.0.0-rc.2 is a release candidate.** Read the [test evidence and open checks](docs/testing.md) before relying on the monitor. This is a behavioral warning system. A quiet report cannot establish that a machine is clean.
+**1.0.0-rc.3 is a release candidate.** Read the [test evidence and open checks](docs/testing.md) before relying on the monitor. This is a behavioral warning system. A quiet report cannot establish that a machine is clean.
 
 ## Get started
 
-The [1.0.0-rc.2 qualification record](https://github.com/i1rr/process-anomaly-monitor/blob/main/docs/releases/1.0.0-rc.2.md) links the tested packages and their SHA-256 checksums.
+The [release records](https://github.com/i1rr/process-anomaly-monitor/tree/main/docs/releases) link tested packages and their SHA-256 checksums. Choose the record matching your exact version.
 
 Use the package for your OS and CPU from a successful [main workflow run](https://github.com/i1rr/process-anomaly-monitor/actions/workflows/test.yml). Download the matching artifact and extract its outer ZIP. Verify the archive against a trusted SHA-256 before extracting it. For Linux choose the Ubuntu release matching the target's system libraries. See [building and verifying packages](docs/release.md).
 
