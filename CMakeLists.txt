@@ -34,5 +34,8 @@ if(BUILD_TESTING)
     if(Python3_Interpreter_FOUND)
         add_test(NAME detector COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_detector.py")
+        add_test(NAME observer COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_monitor.py" "$<TARGET_FILE:process-anomaly-monitor>")
+        set_tests_properties(observer PROPERTIES TIMEOUT 60)
     endif()
 endif()

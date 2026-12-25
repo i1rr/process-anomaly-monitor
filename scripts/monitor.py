@@ -1,0 +1,222 @@
+"""Learn or monitor a local or SSH-connected process collector."""
+
+import argparse
+from contextlib import contextmanager
+from datetime import datetime, timezone
+import json
+import logging
+from logging.handlers import RotatingFileHandler
+import os
+from pathlib import Path
+import queue
+import re
+import socket
+import subprocess
+import sys
+import threading
+import time
+
+from detector import Detector, new_baseline, validate, validate_baseline
+
+MAX_FRAME = 16 * 1024 * 1024
+COOLDOWN = 600
+
+
+def command(collector, host, interval):
+    if host:
+        # OpenSSH passes its remote command through the login shell.
+        if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.@-]*", host):
+            raise ValueError("use an SSH config alias or user@hostname")
+        if not re.fullmatch(r"[a-zA-Z0-9_./][a-zA-Z0-9_./+-]*", collector):
+            raise ValueError("use a simple remote executable path without spaces")
+        return ["ssh", "-T", "-a", "-x", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
+                "-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no",
+                "-o", "ClearAllForwardings=yes", host, collector, "--interval", str(interval)]
+    return [collector, "--interval", str(interval)]
+
+
+def read_frames(stream, mailbox, stopped):
+    try:
+        while not stopped.is_set():
+            line = stream.readline(MAX_FRAME + 1)
+            if not line or len(line) > MAX_FRAME or not line.endswith(b"\n"):
+                line = None
+            while not stopped.is_set():
+                try:
+                    mailbox.put(line, timeout=0.25)
+                    break
+                except queue.Full:
+                    continue
+            if line is None:
+                break
+    except (OSError, ValueError):
+        # The reader can lose its pipe during shutdown. The consumer has a deadline.
+        return
+
+
+@contextmanager
+def snapshots(cmd, timeout):
+    mailbox = queue.Queue(maxsize=2)
+    stopped = threading.Event()
+    # Suppress untrusted SSH banners and process output on the observer's terminal.
+    with subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL) as child:
+        reader = threading.Thread(target=read_frames, args=(child.stdout, mailbox, stopped), daemon=True)
+        reader.start()
+
+        def receive():
+            while True:
+                try:
+                    line = mailbox.get(timeout=timeout)
+                except queue.Empty as error:
+                    raise TimeoutError("snapshot deadline missed") from error
+                if line is None:
+                    raise EOFError("collector stopped or frame incomplete")
+                try:
+                    yield json.loads(line.decode("utf-8"))
+                except (ValueError, RecursionError) as error:
+                    raise ValueError("invalid collector JSON") from error
+
+        try:
+            yield receive()
+        finally:
+            stopped.set()
+            if child.poll() is None:
+                child.terminate()
+                try:
+                    child.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+            reader.join(timeout=2)
+
+
+def report(source, log_path=None):
+    output = logging.getLogger("monitor")
+    output.setLevel(logging.INFO)
+    output.propagate = False
+    output.addHandler(logging.StreamHandler(sys.stdout))
+    if log_path:
+        output.addHandler(RotatingFileHandler(log_path, maxBytes=5_000_000, backupCount=3, encoding="utf-8"))
+
+    def emit(event):
+        timestamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        output.info(json.dumps({"time": timestamp, "source": source, **event}, ensure_ascii=True))
+
+    return emit
+
+
+def learn(frames, source, count, path, emit):
+    if path.exists():
+        raise FileExistsError("baseline exists, choose a new filename")
+    first = next(frames)
+    validate(first)
+    base = new_baseline(source, first["platform"])
+    detector = Detector(base, learning=True)
+    detector.process(first)
+    emit({"event": "learning", "samples_requested": count})
+    for _ in range(count - 1):
+        detector.process(next(frames))
+    validate_baseline(base, source)
+    # Only create a baseline after a complete, uninterrupted learning session.
+    with path.open("x", encoding="utf-8") as file:
+        json.dump(base, file, indent=2, sort_keys=True)
+        file.write("\n")
+    emit({"event": "learned", "samples": count, "profiles": len(base["profiles"]),
+          "min_resolved": base["min_resolved"]})
+
+
+class Watch:
+    def __init__(self, baseline, emit):
+        self.detector = Detector(baseline)
+        self.emit = emit
+        self.last = {}
+        self.health_due = 0
+        self.offline = False
+
+    def accept(self, frame, now):
+        events = self.detector.process(frame)
+        if self.offline:
+            self.offline = False
+            self.emit({"event": "monitor_restored", "severity": "info"})
+        if now >= self.health_due:
+            self.emit({"event": "health", "visible": len(frame["processes"]), "skipped": frame["skipped"],
+                       "limited": sum(not p["path"] for p in frame["processes"])})
+            self.health_due = now + 60
+        self.last = {k: t for k, t in self.last.items() if now - t < COOLDOWN}
+        for event in events:
+            key = (event["event"], event.get("image"), event.get("parent"), event.get("euid"),
+                   tuple(event.get("reasons", [])))
+            if key not in self.last:
+                self.emit(event)
+                self.last[key] = now
+
+    def disconnect(self, error):
+        self.detector.reset()
+        self.health_due = 0
+        if not self.offline:
+            self.offline = True
+            self.emit({"event": "monitor_offline", "severity": "high", "reason": type(error).__name__})
+
+
+def run_watch(cmd, timeout, watcher, once):
+    delay = 5
+    while True:
+        try:
+            with snapshots(cmd, timeout) as frames:
+                for frame in frames:
+                    watcher.accept(frame, time.monotonic())
+                    delay = 5
+                    if once:
+                        return 0
+        except (OSError, EOFError, ValueError) as error:
+            watcher.disconnect(error)
+            if once:
+                return 1
+            time.sleep(delay)
+            delay = min(60, delay * 2)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mode", choices=["learn", "watch"])
+    parser.add_argument("baseline", type=Path)
+    parser.add_argument("--collector", help="local executable or path on the SSH host")
+    parser.add_argument("--ssh", metavar="HOST", help="known SSH host or config alias")
+    parser.add_argument("--interval", type=int, default=5, help="seconds between snapshots (default 5)")
+    parser.add_argument("--samples", type=int, help="learning samples (default 60, minimum 4)")
+    parser.add_argument("--once", action="store_true", help="watch one snapshot and exit")
+    args = parser.parse_args()
+    if not 1 <= args.interval <= 3600:
+        parser.error("interval must be 1 to 3600 seconds")
+    if args.mode == "learn" and (args.once or (args.samples is not None and args.samples < 4)):
+        parser.error("learn requires at least four samples and does not accept --once")
+    if args.mode == "watch" and args.samples is not None:
+        parser.error("--samples is only for learning")
+
+    if os.name == "posix":
+        os.umask(0o077)
+    path = args.baseline
+    source = "ssh:" + args.ssh if args.ssh else "local:" + socket.gethostname()
+    collector = args.collector or ("./process-anomaly-monitor" if args.ssh else "./build/process-anomaly-monitor")
+    cmd = command(collector, args.ssh, args.interval)
+    timeout = max(15, args.interval * 3)
+    if args.mode == "learn":
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with snapshots(cmd, timeout) as frames:
+            learn(frames, source, args.samples or 60, path, report(source))
+        return 0
+    with path.open(encoding="utf-8") as file:
+        base = json.load(file)
+    validate_baseline(base, source)
+    emit = report(source, str(path) + ".events.jsonl")
+    return run_watch(cmd, timeout, Watch(base, emit), args.once)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(130)
+    except (OSError, EOFError, ValueError) as exc:
+        print(f"Monitor error: {exc}", file=sys.stderr)
+        sys.exit(1)
