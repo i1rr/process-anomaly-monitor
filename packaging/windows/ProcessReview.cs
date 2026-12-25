@@ -24,6 +24,7 @@ internal sealed class Finding
     public string group { get; set; }
     public string family { get; set; }
     public int related { get; set; }
+    public int repeats { get; set; }
     public bool proposal { get; set; }
     public string[] actions { get; set; }
     public string Search;
@@ -145,7 +146,7 @@ internal sealed class Review : Form
     static readonly Dictionary<string, string> Labels = new Dictionary<string, string> {
         {"expected","Expected this time"}, {"investigate","Investigate"}, {"defer","Later (1 hour)"},
         {"remember","Remember for 7 days"}, {"session","CPU for 1 hour"}, {"revoke","Revoke rule"},
-        {"undo","Undo review"}, {"ai","Ask AI"}
+        {"undo","Undo review"}, {"ai","Ask AI"}, {"batch","Review matches"}
     };
     readonly bool smoke;
     readonly Stopwatch clock = Stopwatch.StartNew();
@@ -161,8 +162,9 @@ internal sealed class Review : Form
     readonly Label count = TextLabel("Opening inbox...", 10, Teal);
     readonly Label title = TextLabel("Select a finding", 15, Ink);
     readonly Label summary = TextLabel("", 10, Muted);
-    readonly Label feedback = TextLabel("Individual decisions only. All times are UTC.", 9, Muted);
+    readonly Label feedback = TextLabel("Manual review. All times are UTC.", 9, Muted);
     readonly Button related = MakeButton("Show related");
+    readonly Button repeatView = MakeButton("Repeat review");
     readonly Timer debounce = new Timer { Interval = 110 };
     readonly Timer selection = new Timer { Interval = 70 };
     Worker worker;
@@ -227,12 +229,13 @@ internal sealed class Review : Form
         var showHistory = MakeButton("History");
         count.Dock = DockStyle.None;
         count.Size = new Size(350, 38);
-        main.Controls.Add(Flow(heading, count, reload, showHistory), 0, 0);
+        main.Controls.Add(Flow(heading, count, reload, showHistory, repeatView), 0, 0);
         for (int i = 0; i < 2; i++) {
             health[Hosts[i]] = TextLabel(Hosts[i] + "    Loading...", 9.5f, Muted);
             main.Controls.Add(health[Hosts[i]], 0, i+1);
         }
-        mode.Items.AddRange(new object[] { "Needs review", "Suggestions", "Reviewed / deferred", "All activity" });
+        mode.Items.AddRange(new object[] { "Needs review", "Suggestions", "Reviewed / deferred", "All activity",
+                                           "Repeat review" });
         machine.Items.AddRange(new object[] { "Both hosts", "Windows", "Linux" });
         mode.DropDownStyle = machine.DropDownStyle = ComboBoxStyle.DropDownList;
         mode.SelectedIndex = machine.SelectedIndex = 0;
@@ -299,7 +302,7 @@ internal sealed class Review : Form
         detail.Controls.Add(note, 0, 4);
         var buttons = Flow();
         buttons.AutoScroll = true;
-        foreach (var pair in Labels) {
+        foreach (var pair in Labels.OrderBy(p => p.Key == "batch" ? 0 : 1)) {
             string choice = pair.Key;
             var b = MakeButton(pair.Value, choice == "expected");
             actions[choice] = b;
@@ -331,6 +334,10 @@ internal sealed class Review : Form
             details.Text = String.Join("\r\n", pages.Values.Select(p => p.history));
         };
         reload.Click += async (s,e) => { if (!saving) await RefreshAll(); };
+        repeatView.Click += (s,e) => {
+            search.Clear(); debounce.Stop();
+            mode.SelectedIndex = mode.SelectedIndex == 4 ? 0 : 4;
+        };
         Shown += async (s,e) => await Open();
         FormClosing += (s,e) => { if (saving && !smoke) e.Cancel = true; };
         FormClosed += (s,e) => { debounce.Dispose(); selection.Dispose(); if (worker != null) worker.Dispose(); };
@@ -345,7 +352,8 @@ internal sealed class Review : Form
         related.Text = family == null ? "Show related" : "Back to list";
         foreach (var b in actions.Values) b.Visible = false;
         title.Text = "Select a finding";
-        summary.Text = "Count shows matching occurrences. Decisions apply to one incident at a time.";
+        summary.Text = mode.SelectedIndex == 4 ? "Review a first example, then preview exact matches." :
+            "Use Repeat review for matching routine findings. Sensitive alerts stay individual.";
         note.Clear();
         details.Clear();
     }
@@ -366,23 +374,31 @@ internal sealed class Review : Form
                      .OrderBy(x => x.Pending ? 0 : 1).ThenBy(x => x.Rank)
                      .ThenByDescending(x => x.when, StringComparer.Ordinal).ThenByDescending(x => x.number)) {
                 if (machine.SelectedIndex > 0 && machine.Text != r.host) continue;
+                if ((mode.SelectedIndex == 4) != (r.repeats > 0)) continue;
                 if (mode.SelectedIndex == 0 && !r.Pending || mode.SelectedIndex == 1 && !r.proposal ||
                     mode.SelectedIndex == 2 && (r.Pending || r.status == "monitor")) continue;
                 if (family != null && family != r.family) continue;
                 if (query.Length > 0 && r.Search.IndexOf(query, StringComparison.OrdinalIgnoreCase) < 0) continue;
                 n++;
                 Finding prior;
-                if (family == null && grouped.Checked && query.Length == 0 && groups.TryGetValue(r.group, out prior)) {
+                if (r.repeats == 0 && family == null && grouped.Checked && query.Length == 0 && groups.TryGetValue(r.group, out prior)) {
                     prior.Count++;
                     continue;
                 }
                 groups[r.group] = r;
-                r.Count = 1;
+                r.Count = Math.Max(1, r.repeats);
                 rows.Add(r);
             }
             list.VirtualListSize = rows.Count;
+            int matches = pages.Values.Sum(p => p.items.Count(r => r.repeats > 0));
+            repeatView.Text = mode.SelectedIndex == 4 ? "Back to inbox" : "Repeat review (" + matches + ")";
+            grouped.Enabled = mode.SelectedIndex != 4;
             count.Text = rows.Count == n ? n + " findings" : rows.Count + " rows  /  " + n + " occurrences";
-            if (n == 0) title.Text = "No matching items";
+            if (mode.SelectedIndex == 4) {
+                count.Text = n + " groups  /  " + rows.Count(x => x.actions.Contains("batch")) + " ready";
+                if (n == 0) summary.Text = "Only routine matches with complete evidence appear here.";
+            }
+            if (n == 0) title.Text = mode.SelectedIndex == 4 ? "No eligible repeats" : "No matching items";
         } finally {
             list.EndUpdate();
             changing = false;
@@ -402,6 +418,11 @@ internal sealed class Review : Form
         if (family == null) related.Text = r.related > 1 ? "Show related (" + r.related + ")" : "Show related";
         title.Text = r.program + "   /   " + r.host + " #" + r.number;
         summary.Text = (r.Count > 1 ? "Latest of " + r.Count + " occurrences. " : "") + r.signals;
+        if (r.repeats > 0) {
+            summary.Text = (r.actions.Contains("batch") ? "Review " + r.repeats + " matches. " :
+                            "Review the first example individually. ") + r.signals;
+            actions["batch"].Text = "Review " + r.repeats + " matches";
+        }
         details.Text = reply.details;
         details.SelectionStart = 0;
         details.ScrollToCaret();
@@ -418,7 +439,7 @@ internal sealed class Review : Form
         Reply result = await worker.Call(host, "refresh");
         busy.Remove(host);
         if (IsDisposed) return;
-        if (result.disabled || result.error != null || result.items == null || result.items.Length > 1000) {
+        if (result.disabled || result.error != null || result.items == null || result.items.Length > 1080) {
             pages.Remove(host);
             health[host].Text = host + (result.disabled ? "    Not configured" : "    Unavailable. Refresh to retry.");
         } else {
@@ -460,6 +481,36 @@ internal sealed class Review : Form
             feedback.Text = "Manual review    /    AI off    /    All times UTC";
     }
 
+    string ConfirmMatches(string preview, int count, string reason)
+    {
+        using (var dialog = new Form { Text = "Review matching occurrences", StartPosition = FormStartPosition.CenterParent,
+                ClientSize = new Size(790,520), MinimumSize = new Size(520,340), ShowInTaskbar = false,
+                Font = Font, BackColor = Paper }) {
+            var layout = Column(0, 28, 36, 54);
+            layout.Padding = new Padding(14);
+            dialog.Controls.Add(layout);
+            var evidence = new TextBox { Multiline = true, ReadOnly = true, Dock = DockStyle.Fill,
+                BackColor = Color.White, ScrollBars = ScrollBars.Vertical, AccessibleName = "Exact incidents in this review",
+                Text = preview };
+            layout.Controls.Add(evidence,0,0);
+            var cancel = MakeButton("Cancel");
+            cancel.DialogResult = DialogResult.Cancel;
+            var save = MakeButton("Mark " + count + " expected", true);
+            save.DialogResult = DialogResult.OK;
+            var explanation = new TextBox { Dock = DockStyle.Fill, MaxLength = 160, Text = reason,
+                AccessibleName = "Reason for these matches" };
+            save.Enabled = reason.Length > 0;
+            explanation.TextChanged += (s,e) => save.Enabled = explanation.Text.Trim().Length > 0;
+            layout.Controls.Add(TextLabel("Why are these occurrences expected?", 10, Ink),0,1);
+            layout.Controls.Add(explanation,0,2);
+            layout.Controls.Add(Flow(cancel,save),0,3);
+            dialog.CancelButton = cancel;
+            dialog.AcceptButton = cancel;
+            dialog.ActiveControl = cancel;
+            return dialog.ShowDialog(this) == DialogResult.OK ? explanation.Text.Trim() : null;
+        }
+    }
+
     async Task Choose(string action)
     {
         Finding r = selected;
@@ -490,8 +541,14 @@ internal sealed class Review : Form
         string question = Labels[action] + " for " + r.host + " #" + r.number + "?\n\n" +
             (future || action == "revoke" ? "This changes future priority for the scope shown." :
              "This applies only to the selected occurrence.");
-        if (MessageBox.Show(this, question, "Confirm review", MessageBoxButtons.YesNo,
-                            MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+        if (action == "batch") {
+            Reply preview = await worker.Call(r.host, "match_preview", r.key);
+            if (IsDisposed || generation != before || selected != r || saving || reason != note.Text.Trim()) return;
+            if (String.IsNullOrEmpty(preview.prompt)) { feedback.Text = "Refresh and review the group again."; return; }
+            reason = ConfirmMatches(preview.prompt, r.repeats, reason);
+            if (String.IsNullOrEmpty(reason)) return;
+        } else if (MessageBox.Show(this, question, "Confirm review", MessageBoxButtons.YesNo,
+                                   MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
         if (before != generation || selected != r) {
             feedback.Text = "The view changed. Check the evidence and confirm again.";
             return;
@@ -519,7 +576,7 @@ internal sealed class Review : Form
             if (!pages.ContainsKey("Windows") || pages["Windows"].items.Length == 0)
                 throw new InvalidOperationException();
             mode.SelectedIndex = 3;
-            int total = pages.Values.Sum(p => p.items.Length);
+            int total = pages.Values.Sum(p => p.items.Count(r => r.repeats == 0));
             int groups = rows.Count;
             if (groups == 0 || rows.Sum(x => x.Count) != total) throw new InvalidOperationException();
             var one = rows[0];
@@ -541,7 +598,19 @@ internal sealed class Review : Form
                 Rebuild();
                 if (rows.Count != one.related || rows.Any(x => x.Count != 1)) throw new InvalidOperationException();
             }
+            search.Clear();
+            debounce.Stop();
+            mode.SelectedIndex = 4;
+            int matched = pages.Values.Sum(p => p.items.Count(r => r.repeats > 0));
+            if (matched != rows.Count) throw new InvalidOperationException();
+            var ready = rows.FirstOrDefault(r => r.actions.Contains("batch"));
+            if (ready != null) {
+                var check = await worker.Call(ready.host, "match_preview", ready.key);
+                if (String.IsNullOrEmpty(check.prompt) || !check.prompt.Contains("exact matches"))
+                    throw new InvalidOperationException();
+            }
             using (var output = new StreamWriter(Console.OpenStandardOutput())) {
+                output.WriteLine("Repeat groups {0}, ready for preview {1}", matched, ready != null);
                 output.WriteLine("Local ms {0}, remote ms {1}, search ms {2}, rows {3}, occurrences {4}",
                                  localMs, linuxMs, searchMs, groups, total);
             }

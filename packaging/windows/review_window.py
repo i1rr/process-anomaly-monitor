@@ -41,7 +41,7 @@ def remote_decision(alias, request):
 
 def sources(config):
     state = ROOT / "state"
-    hosts = {"Windows": (lambda: list_local(state), lambda request: decide(state, request))}
+    hosts = {"Windows": (lambda: list_local(state, include_repeats=True), lambda request: decide(state, request))}
     alias = config.get("ssh")
     if alias:
         submit = None
@@ -54,11 +54,11 @@ def sources(config):
 def respond(box, req, peers=()):
     result = box.handle({"op": "refresh"} if req["op"] == "refresh" else req, peers)
     if req["op"] == "refresh":
-        # Navigation only. The decision interface still resolves one host and one ID.
+        # Navigation never supplies a batch token. Only the journal can offer a preview.
         rows = []
         for item in result["items"]:
             event = box.items[item["key"]][2]["evidence"]
-            family = digest([item["host"], item["level"], item["status"], event.get("parent"),
+            family = digest([item["host"], bool(item["repeats"]), item["level"], item["status"], event.get("parent"),
                              event.get("image"), event.get("reasons"), event.get("source"),
                              event.get("listener"), event.get("event")])
             parent = (event.get("parent") or "").replace("\\", "/").split("/")[-1]
@@ -94,12 +94,12 @@ def serve(smoke=False):
         while True:
             seq, req = requests.get()
             try:
-                if smoke and req.get("op") not in ("refresh", "detail"):
+                if smoke and req.get("op") not in ("refresh", "detail", "match_preview"):
                     raise ValueError("read only")
                 peer = "Linux" if host == "Windows" else "Windows"
                 response = respond(box, req, snapshots.get(peer, ()))
                 if req["op"] == "refresh":
-                    snapshots[host] = tuple(entry[2] for entry in box.items.values())
+                    snapshots[host] = tuple(entry[2] for entry in box.items.values() if not entry[3]["repeats"])
                 elif req["op"] == "decide":
                     snapshots[host] = ()
             except (sqlite3.Error, ValueError, KeyError, OSError, EOFError, TypeError, RuntimeError, StopIteration,

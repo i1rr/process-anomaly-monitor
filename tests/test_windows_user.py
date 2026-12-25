@@ -11,6 +11,34 @@ import unittest
 
 @unittest.skipUnless(sys.platform == "win32" and __name__ == "__main__", "requires a Windows package")
 class UserInstall(unittest.TestCase):
+    def test_packaged_repeat_preview_is_read_only(self):
+        from contextlib import closing
+        sys.path[:0] = [str(Path(__file__).resolve().parent), str(package / "scripts")]
+        from ledger import Ledger, entries
+        from reviews import annotate, decide, history
+        from test_reviews import observation
+        with tempfile.TemporaryDirectory(prefix="monitor repeats ") as tmp:
+            home = Path(tmp)
+            runtime = home / "runtime"
+            shutil.copytree(package, runtime)
+            for filename in ("review_hosts.py", "review_window.py"):
+                shutil.copyfile(runtime / "packaging/windows" / filename, home / filename)
+            (home / "review.json").write_text("{}", encoding="ascii")
+            state = home / "state"
+            state.mkdir(mode=0o700)
+            now = int(time.time())
+            with closing(Ledger(state)) as log:
+                health = dict(time=now, running=True, review_ready=True, review_policy="policy",
+                              review_session="session", visible=1, limited=0, warnings=[])
+                log.record([observation(i) for i in range(1, 5)], {"health": health}, now)
+                first = annotate(log.db, list(entries(log.db)), now)[-1]
+                decide(state, dict(id=first["id"], action="expected", reason="fixture",
+                                   token=first["review"]["token"]), now)
+                result = subprocess.run([runtime / "packaging/windows/ProcessReview.exe", "--self-test"],
+                                        capture_output=True, check=True, timeout=35)
+                self.assertIn(b"Repeat groups 1, ready for preview True", result.stdout)
+                self.assertEqual(len(history(log.db)), 1)
+
     def test_run_refresh_and_pause(self):
         with tempfile.TemporaryDirectory(prefix="monitor personal ") as tmp:
             home = Path(tmp)

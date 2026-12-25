@@ -12,6 +12,15 @@ sudo -u process-monitor /usr/local/bin/process-monitor inbox --history
 
 For a per-user installation run `process-monitor inbox` directly. The foreground CLI on either platform accepts `scripts/agent.py inbox --state PATH` with the isolated Python runtime. The interactive list prints up to 40 items. The Windows inbox reads up to 1,000 per host. The static combined report covers the last day within that limit. Both prioritize the last day's high and suspicious items before routine activity. The report shows full-day totals if details are truncated. Counts refer to incident groups. Observations include repeated samples of one process.
 
+## Repeat review
+
+1. In **Process Review**, choose **Repeat review**. The count covers up to 80 groups per writable host. The agent looks across the retained journal, including routine findings outside the ordinary 1,000-item page. On Linux use `sudo -u process-monitor /usr/local/bin/process-monitor inbox --repeats`.
+2. Inspect the first example. Choose **Expected this time** only if you know why it ran. Refresh after a CLI decision. A previous individual decision for this exact context within seven days can also serve as the example.
+3. Select **Review matches**. Check the host, executable and parent paths, signal, account, incident numbers, times, sample counts and process IDs. Supply a reason and confirm up to 20 occurrences from the last 24 hours. Cancel if any item is unclear. The CLI asks for the word expected and the displayed count.
+4. Each occurrence gets a separate history entry. The entire selection is rechecked in one transaction. A changed selection, expired five-minute preview or concurrent review requires a refresh. On an interrupted connection, check History before retrying. Use **Undo review** on each mistaken decision or open its ID from the CLI.
+
+Groups require independent runs, matching executable and parent identities, the same ordinary account and privilege, complete evidence, and empty observed socket sets. Only routine image or parent findings qualify after individual review of an example. High and suspicious activity, shells, interpreters, sensitive tools, elevated or incomplete contexts, changed behavior and unresolved investigations remain individual. Grouped decisions cannot create future rules or serve as manual examples. **Group repeats** and **Show related** are navigation tools.
+
 ## Decisions
 
 - **Expected this time** records one occurrence. A new process instance or changed evidence gets a separate review. A signature on a shell cannot tell you which command ran.

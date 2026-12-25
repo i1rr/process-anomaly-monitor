@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.0-rc.8 · December 2026
+
+- Added **Repeat review** to the Windows client and CLI. Preview and confirm up to 20 matching routine occurrences after reviewing a first example. Recheck identities, evidence, history and eligibility before saving all decisions together. Each can be undone separately.
+- Added local snapshot deadline diagnostics and preserved collector outage tracking across service restarts. Recovery requires two valid frames.
+
 ## 1.0.0-rc.7 · December 2026
 
 - Record continuous sample coverage and agent memory, thread and handle measurements on both platforms. Check manually classified high incidents against the first seven days of a frozen run.
