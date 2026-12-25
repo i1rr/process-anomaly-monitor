@@ -10,6 +10,7 @@ option(MONITOR_STRICT "Treat compiler warnings as errors" OFF)
 set(CMAKE_COMPILE_WARNING_AS_ERROR ${MONITOR_STRICT})
 
 if(MSVC)
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
     add_compile_options(/W4 /permissive- /utf-8 /GS /sdl /guard:cf)
     add_link_options(/DYNAMICBASE /NXCOMPAT /HIGHENTROPYVA /guard:cf)
     if(CMAKE_SIZEOF_VOID_P EQUAL 8 AND CMAKE_SYSTEM_PROCESSOR MATCHES "AMD64|x86_64")
