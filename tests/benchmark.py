@@ -204,11 +204,11 @@ def burst(root, single):
             "process_peak_mib_so_far": round(resources()[1] / MIB, 3)}
 
 
-def mixed(root, seconds):
+def mixed(root, seconds, frames=None):
     tail = workers(500)
     detector = Detector(trained(tail), clock=lambda: i * 5)
     stats = Measurements()
-    paced = seconds > 60
+    paced = frames is None and seconds > 60
     cpu = i = pending_peak = 0
     with single_writer(root), closing(Ledger(root, ["fixture"])) as store:
         initial = disk(root)
@@ -217,7 +217,7 @@ def mixed(root, seconds):
         threads = threading.active_count()
         start = time.monotonic()
         warm, final = [], deque(maxlen=16)
-        while time.monotonic() - start < seconds:
+        while (i < frames if frames is not None else time.monotonic() - start < seconds):
             phase = i % 24
             cpu += (92 if 8 <= phase <= 11 else 1) * 50000
             events = stats.replay(detector, store, packet(i, tail, cpu), i)
@@ -242,7 +242,8 @@ def mixed(root, seconds):
         pending = store.db.execute("SELECT count(*) FROM pending").fetchone()[0]
         check(pending <= 1, "delivery queue grew during recovery")
         return dict(stats.report(), paced=paced, duration_s=round(time.monotonic() - start, 3),
-                    cycles=i // 24, steady_resident_drift_mib=round(drift, 3), handle_or_fd_delta=delta,
+                    cycles=i // 24, simulated_seconds=5*i,
+                    steady_resident_drift_mib=round(drift, 3), handle_or_fd_delta=delta,
                     growth_bytes=disk(root) - initial, max_due_batch=pending_peak, pending_at_end=pending)
 
 
@@ -250,8 +251,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--ci", action="store_true", help="run the mixed workload for 15 seconds")
+    mode.add_argument("--frames", type=int, help="replay this many five-second frames without sleeping")
     mode.add_argument("--seconds", type=int, default=3, help="mixed replay duration, default 3 seconds")
     args = parser.parse_args()
+    if args.frames is not None and args.frames < 24:
+        parser.error("frames must include at least one full 24-frame cycle")
     if args.seconds < 1:
         parser.error("--seconds must be positive")
     if os.name == "posix":
@@ -266,7 +270,7 @@ def main():
             "quality": quality(),
             "burst_20_batches": burst(root / "batches", False),
             "burst_single_frame": burst(root / "overflow", True),
-            "mixed_500": mixed(root / "mixed", 15 if args.ci else args.seconds),
+            "mixed_500": mixed(root / "mixed", 15 if args.ci else args.seconds, args.frames),
         }
     print(json.dumps(report, indent=2, allow_nan=False))
 
