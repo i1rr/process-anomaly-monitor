@@ -62,6 +62,16 @@ class JournalTests(unittest.TestCase):
         self.assertEqual(sum(e["hits"] for e in events), 10000)
         self.assertTrue(any(e["event"] == "incident_overflow" for e in events))
 
+    def test_failed_route_does_not_block_healthy_destination(self):
+        self.log.channels = ("email", "webhook")
+        with patch.object(l, "MAX_PENDING", 1):
+            self.log.record([HIGH], now=10)
+            ok = self.log.next_delivery("email", 11)
+            self.log.delivered("email", ok, True, 12)
+            self.log.record([dict(HIGH, image="another")], now=80)
+            self.assertEqual(len(self.log.next_delivery("email", 81)), 1)
+            self.assertEqual(l.get(self.log.db, "undeliverable"), 1)
+
     def test_lock_and_atomic_replacement(self):
         with l.single_writer(self.root), self.assertRaises(RuntimeError):
             with l.single_writer(self.root):

@@ -18,7 +18,7 @@ from detector import new_baseline, validate_baseline
 from ledger import (RANK, atomic_write, connect, decode, encode, entries, private_dir,
                     read_private, single_writer)
 from monitor import MAX_BASELINE, command, learn, snapshots
-from reports import describe, inspect, publish, stamp
+from reports import describe, inspect, render, stamp
 from runtime import run
 
 VERSION = "1.0.0-rc.1"
@@ -36,10 +36,17 @@ def load(root, filename):
 
 
 def active(root):
+    receipt = root / "approval.json"
     if not (root / "baseline.json").exists() and not (root / "baseline.json").is_symlink():
+        if receipt.exists() or receipt.is_symlink():
+            raise ValueError("approved baseline missing, recover the reviewed copy")
         return new_baseline(SOURCE, PLATFORM), "Inventory only"
     raw, base = load(root, "baseline.json")
-    return base, "Approved " + hashlib.sha256(raw).hexdigest()[:12]
+    digest = hashlib.sha256(raw).hexdigest()
+    approval = decode(read_private(receipt, 8192).decode("utf-8"))
+    if not isinstance(approval, dict) or approval.get("sha256") != digest:
+        raise ValueError("baseline and approval digest disagree, restore the reviewed pair")
+    return base, "Approved " + digest[:12]
 
 
 def candidate(args):
@@ -57,8 +64,8 @@ def candidate(args):
         return
     raw, base = load(root, "candidate.json")
     digest = hashlib.sha256(raw).hexdigest()
-    old, _ = active(root)
     if args.action == "review":
+        old = load(root, "baseline.json")[1] if (root / "baseline.json").exists() else new_baseline(SOURCE, PLATFORM)
         keys = sorted(set(old["profiles"]) | set(base["profiles"]))
         for k in keys:
             before, after = old["profiles"].get(k), base["profiles"].get(k)
@@ -78,6 +85,8 @@ def candidate(args):
             data, _ = load(root, "baseline.json")
             before = hashlib.sha256(data).hexdigest()
             atomic_write(root / "previous.json", data)
+            if (root / "approval.json").exists():
+                atomic_write(root / "previous-approval.json", read_private(root / "approval.json", 8192))
         atomic_write(root / "approval.json", encode({
             "sha256": digest, "previous": before, "reason": args.reason,
             "approved": int(time.time())}).encode())
@@ -90,22 +99,26 @@ def read_report(args):
     with closing(connect(args.state, readonly=True)) as db:
         db.execute("BEGIN")
         status = inspect(db)
-        if args.action == "status":
-            print(encode(status))
-            return 1 if status["warnings"] else 0
-        if args.format == "html":
-            publish(args.state, db, args.limit, args.minimum)
-            print(args.state / "report.html")
-        else:
-            data = list(entries(db, args.limit, args.minimum))
-            if args.format == "json":
-                print(encode({"health": status, "incidents": data}))
+        if args.action == "report":
+            if args.format == "html":
+                page = render(db, args.limit, args.minimum)
             else:
-                print(encode(status))
-                for row in data:
-                    title, _ = describe(row)
-                    print(stamp(row["last"]), row["severity"], title, "x" + str(row["hits"]),
-                          json.dumps(row["evidence"].get("image", "")))
+                data = list(entries(db, args.limit, args.minimum))
+    # Never hold a SQLite read transaction while a terminal, disk or pipe is blocked.
+    if args.action == "status":
+        print(encode(status))
+        return 1 if status["warnings"] else 0
+    if args.format == "html":
+        atomic_write(args.state / "report.html", page)
+        print(args.state / "report.html")
+    elif args.format == "json":
+        print(encode({"health": status, "incidents": data}))
+    else:
+        print(encode(status))
+        for row in data:
+            title, _ = describe(row)
+            print(stamp(row["last"]), row["severity"], title, "x" + str(row["hits"]),
+                  json.dumps(row["evidence"].get("image", "")))
     return 0
 
 

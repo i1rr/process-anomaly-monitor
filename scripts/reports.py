@@ -139,4 +139,9 @@ def render(db, limit=100, minimum="info", now=None):
 
 
 def publish(root, db, limit=100, minimum="info"):
-    atomic_write(root / "report.html", render(db, limit, minimum))
+    data = render(db, limit, minimum)
+    try:
+        atomic_write(root / "report.html", data)
+    except (OSError, ValueError):
+        return False
+    return True

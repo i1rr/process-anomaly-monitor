@@ -106,7 +106,8 @@ class Service:
         self.last_sample = None
         self.feed_failed = False
         self.feed_gap = 0
-        self.progress = 0
+        self.progress = get(ledger.db, "health", {}).get("progress", 0)
+        self.report_failed = False
         self.pending, self.recent = {}, set()
         self.health = {"running": True, "interval": args.interval, "mode": mode,
                        "source": args.events.split(":")[0] if self.feed else "Snapshots only",
@@ -158,7 +159,7 @@ class Service:
             self.delivery.tick(self.log, now)
             self.next_delivery = tick + 1
         if tick >= self.next_report and self.last_sample:
-            publish(self.args.state, self.log.db)
+            self.report_failed = not publish(self.args.state, self.log.db)
             self.next_report = tick + 60
         return False
 
@@ -179,6 +180,8 @@ class Service:
         self.progress += 1
         rows = frame["processes"]
         warnings = []
+        if self.report_failed:
+            warnings.append("Report unavailable")
         if not self.detector.base["samples"]:
             warnings.append("No approved baseline")
         if self.offline:
@@ -271,7 +274,7 @@ class Service:
             self.feed.close()
         now = int(time.time())
         self.delivery.tick(self.log, now, stopping=True)
-        self.health.update(running=False, time=now)
+        self.health.update(running=False, time=now, progress=self.progress)
         self.record(list(self.pending.values()), now, {"health": self.health})
         publish(self.args.state, self.log.db)
 

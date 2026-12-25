@@ -13,7 +13,7 @@ import time
 from monitor import private_file, unique_fields
 
 MAX_ROWS = 32768
-MAX_PENDING = 16384
+MAX_PENDING = 8192  # Independent quota for each destination.
 MAX_BATCH = 512
 MAX_DETAILS = 4096
 DAY = 86400
@@ -130,12 +130,13 @@ def compact(events):
         count = min(max(event.get("count", 1), 1), 2**31)
         if event["event"] in ("detection_overflow", "incident_overflow"):
             count = event.get("omitted", count)
+        finding = event["event"] in ("anomaly", "remote_alert")
         if key in groups:
             groups[key][1] += count
-        elif ((event["event"] == "anomaly" and anomalies < MAX_BATCH) or
-              (event["event"] != "anomaly" and len(groups) - anomalies < 16)):
+        elif ((finding and anomalies < MAX_BATCH) or
+              (not finding and len(groups) - anomalies < 16)):
             groups[key] = [event, count]
-            anomalies += int(event["event"] == "anomaly")
+            anomalies += int(finding)
         else:
             omitted += count
     if omitted:
@@ -239,7 +240,8 @@ class Ledger:
                 last = db.execute("SELECT id,last FROM incident WHERE fingerprint=? ORDER BY id DESC LIMIT 1",
                                   (key,)).fetchone()
                 data = details(event)
-                if last and 0 <= now - last["last"] < COOLDOWN:
+                transition = event["event"].endswith(("_offline", "_restored", "_started"))
+                if last and not transition and 0 <= now - last["last"] < COOLDOWN:
                     db.execute("UPDATE incident SET last=?,hits=hits+?,body=? WHERE id=?",
                                (now, count, data, last["id"]))
                     continue
@@ -255,15 +257,15 @@ class Ledger:
             for k, v in (changes or {}).items():
                 put(db, k, v)
             if notice and self.channels:
-                slots = MAX_PENDING - db.execute("SELECT count(*) FROM pending").fetchone()[0]
-                if slots < len(self.channels):
-                    put(db, "undeliverable", get(db, "undeliverable", 0) + sum(notice.values()))
-                    put(db, "queue_full_at", now)
-                else:
-                    for channel in self.channels:
-                        msg = {"id": secrets.token_hex(16), "time": now, "counts": notice}
-                        db.execute("INSERT INTO pending VALUES(?,?,?,?,0,?)",
-                                   (msg["id"], channel, now, now, encode(msg)))
+                for channel in self.channels:
+                    n = db.execute("SELECT count(*) FROM pending WHERE channel=?", (channel,)).fetchone()[0]
+                    if n >= MAX_PENDING:
+                        put(db, "undeliverable", get(db, "undeliverable", 0) + sum(notice.values()))
+                        put(db, "queue_full_at", now)
+                        continue
+                    msg = {"id": secrets.token_hex(16), "time": now, "counts": notice}
+                    db.execute("INSERT INTO pending VALUES(?,?,?,?,0,?)",
+                               (msg["id"], channel, now, now, encode(msg)))
             if now >= self.cleanup_due or total:
                 if now >= self.cleanup_due:
                     db.execute("DELETE FROM incident WHERE last<?", (now - HISTORY,))
@@ -277,11 +279,11 @@ class Ledger:
         return total
 
     def next_delivery(self, channel, now):
-        if get(self.db, "next." + channel, 0) > now:
+        if 0 < get(self.db, "next." + channel, 0) - now <= 900:
             return []
         return [decode(row[0]) for row in self.db.execute(
-            "SELECT payload FROM pending WHERE channel=? AND due<=? ORDER BY due,id LIMIT 128",
-            (channel, now))]
+            "SELECT payload FROM pending WHERE channel=? AND (due<=? OR due>?) ORDER BY due,id LIMIT 128",
+            (channel, now, now + 900))]
 
     def delivered(self, channel, messages, ok, now, jitter=0):
         db = self.db

@@ -49,6 +49,8 @@ class AgentTests(unittest.TestCase):
         self.invoke("report", "--format", "html")
         self.assertIn("Activity report", (self.root/"report.html").read_text(encoding="utf-8"))
         self.assertEqual(baseline, (self.root / "baseline.json").read_bytes())
+        (self.root / "baseline.json").write_bytes(baseline + b" ")
+        self.invoke("run", "--once", *cmd, rc=1)
 
     def test_injection_and_private_export(self):
         with closing(Ledger(self.root)) as log:
