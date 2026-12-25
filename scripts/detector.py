@@ -11,7 +11,8 @@ import time
 
 SHELLS = {"sh", "bash", "dash", "zsh", "ksh", "fish", "cmd.exe", "powershell.exe", "pwsh", "pwsh.exe"}
 HIGH = {"deleted_image", "temporary_image", "unexpected_shell", "new_root", "sustained_cpu",
-        "new_system", "file_replaced", "restart_burst", "launch_burst"}
+        "new_system", "file_replaced", "restart_burst", "launch_burst", "privilege_changed",
+        "new_context"}
 SUSPICIOUS = {"identity_changed", "new_listener", "first_network", "launch_rate", "long_lifetime",
               "cpu_shift", "cpu_drift", "memory_shift", "memory_growth", "handle_shift",
               "handle_growth", "thread_shift", "thread_growth", "read_shift", "write_shift"}
@@ -26,7 +27,7 @@ FIELDS = {"pid", "ppid", "name", "path", "start", "cpu_us", "euid"}
 GAUGES = ("rss_bytes", "threads", "handles")
 COUNTERS = ("cpu_us", "read_bytes", "write_bytes")
 ENDPOINTS = ("listeners", "peers")
-EXTRA = {*GAUGES, *COUNTERS, "account", "file_id", *ENDPOINTS}
+EXTRA = {*GAUGES, *COUNTERS, "account", "file_id", "privilege", *ENDPOINTS}
 HEADERS = {"time_ms", "processes", "platform", "skipped", "version", "seq", "boot_id",
            "net_limited", "truncated", "tcp_listeners"}
 MIB = 1024 * 1024
@@ -91,7 +92,7 @@ def validate(frame):
                 or any(p.get(k) is not None and not counter(p[k])
                        for k in ("start", "euid", *COUNTERS, *GAUGES))
                 or not text(p["path"], 32768, empty=True) or not text(p["name"], 1024, empty=True)
-                or any(p.get(k) is not None and not text(p[k], 256) for k in ("account", "file_id"))
+                or any(p.get(k) is not None and not text(p[k], 256) for k in ("account", "file_id", "privilege"))
                 or any(p.get(k) is not None and (not isinstance(p[k], list) or len(p[k]) > 64
                        or not all(text(x, 96) for x in p[k])) for k in ENDPOINTS)):
             raise ValueError("invalid process record")
@@ -112,6 +113,10 @@ def parent_image(p, processes, platform, images=None):
     return images[parent["pid"]] if images is not None else image(parent, platform)
 
 
+def relationship(p, parent):
+    return [parent, p.get("account"), p.get("euid"), p.get("file_id"), p.get("privilege")]
+
+
 def reasons_for(p, key, parent, profile, sustained, platform):
     reasons = []
     if profile is None:
@@ -130,6 +135,12 @@ def reasons_for(p, key, parent, profile, sustained, platform):
         if (p["path"] and p.get("file_id") and profile.get("file_ids")
                 and p["file_id"] not in profile["file_ids"]):
             reasons.append("file_replaced")
+        # Old profiles cannot reconstruct these combinations. Never infer an
+        # approved tuple by combining attributes of different observations.
+        if (not reasons and parent and profile.get("contexts") and p.get("file_id")
+                and p.get("privilege") and (p.get("account") or p.get("euid") is not None)
+                and relationship(p, parent) not in profile["contexts"]):
+            reasons.append("new_context")
 
     name = key.rsplit("/", 1)[-1] if p["path"] else p["name"].casefold()
     if name in SHELLS and parent and (profile is None or "new_parent" in reasons):
@@ -188,6 +199,13 @@ def validate_baseline(base, source):
                 or not isinstance(profile.get("stats", {}), dict)
                 or any(k not in STATS or not valid_summary(v) for k, v in profile.get("stats", {}).items())):
             raise ValueError("invalid baseline profile")
+        contexts = profile.get("contexts", [])
+        if (not isinstance(contexts, list) or len(contexts) > MAX_RELATIONS
+                or any(not isinstance(c, list) or len(c) != 5 or not text(c[0], 3 * 32768)
+                       or (c[2] is not None and not counter(c[2]))
+                       or any(c[i] is not None and not text(c[i], 256) for i in (1, 3, 4))
+                       for c in contexts)):
+            raise ValueError("invalid baseline context")
         for name, limit in (("parents", 3 * 32768), ("accounts", 256), ("file_ids", 256),
                             ("listeners", 96), ("peers", 96)):
             items = profile.get(name, [])
@@ -245,6 +263,8 @@ class Training:
         profile = self.ensure(profiles, key)
         self.relation(profile, "parents", parent)
         self.relation(profile, "uids", p["euid"])
+        if parent and p.get("file_id") and p.get("privilege") and (p.get("account") or p["euid"] is not None):
+            self.relation(profile, "contexts", relationship(p, parent))
         if p.get("account"):
             self.relation(profile, "accounts", p["account"])
         if p["path"] and p.get("file_id"):
@@ -320,6 +340,7 @@ class Instance:
     observed_start: bool
     account: str | None = None
     euid: int | None = None
+    privilege: str | None = None
     counters: tuple = ()
     metrics: dict = field(default_factory=dict)
 
@@ -627,6 +648,10 @@ class Detector:
                     if p.get("account") == "S-1-5-18" and state.account != "S-1-5-18":
                         reasons.append("new_system")
                 state.euid, state.account = p["euid"], p.get("account")
+                if state.privilege and p.get("privilege") and state.privilege != p["privilege"]:
+                    reasons.append("privilege_changed")
+                    evidence["previous_privilege"] = state.privilege
+                state.privilege = p.get("privilege")
                 sustained = self._resources(state, p, elapsed, key, profile, reasons, evidence)
                 lifetime = (profile or {}).get("stats", {}).get("lifetime_s")
                 duration = (now - state.first_ms) / 1000

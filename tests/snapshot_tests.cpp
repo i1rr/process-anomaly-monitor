@@ -156,7 +156,7 @@ void check_sockets(Fixture& proc) {
 int main() try {
     Fixture proc;
     proc.add("72", "(two ) names\n) R 20 0 0 0 -1 0 0 0 0 0 24 6 0 0 20 0 1 0 991 99");
-    std::ofstream(proc.root / "72/status") << "Name:\ttest\nUid:\t1000\t42\t42\t42\nVmRSS:\t23 kB\n";
+    std::ofstream(proc.root / "72/status") << "Name:\ttest\nUid:\t1000\t42\t42\t42\nVmRSS:\t23 kB\nCapEff:\t000000000000000a\n";
     std::ofstream(proc.root / "72/io") << "read_bytes: 1234\nwrite_bytes: 5678\n";
 #ifdef __linux__
     fs::create_symlink("/opt/a b", proc.root / "72/exe");
@@ -170,6 +170,7 @@ int main() try {
     auto& p = data.processes.front();
     require(p.name == "two ) names\n" && p.pid == 72 && p.ppid == 20, "stat identity");
     require(p.start == 991u && p.cpu_us == 300000u && p.euid == 42u, "stat counters");
+    require(p.privilege == "caps:10", "effective capability mask");
     require(p.threads == 1 && p.rss_bytes == 23 * 1024 && p.read_bytes == 1234 && p.write_bytes == 5678,
             "process resource counters");
 #ifdef __linux__

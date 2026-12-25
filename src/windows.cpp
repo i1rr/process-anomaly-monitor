@@ -42,12 +42,15 @@ std::string utf8(std::wstring_view value) {
     return result;
 }
 
-std::optional<std::string> account_sid(HANDLE process) {
+std::optional<std::string> account_sid(HANDLE process, Process& row) {
     HANDLE raw{};
     if (!OpenProcessToken(process, TOKEN_QUERY, &raw)) return {};
     Handle token(raw);
     alignas(TOKEN_USER) std::array<std::byte, sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE> user{};
     DWORD size{};
+    TOKEN_ELEVATION elevation{};
+    if (GetTokenInformation(token.get(), TokenElevation, &elevation, sizeof(elevation), &size))
+        row.privilege = elevation.TokenIsElevated ? "elevated" : "standard";
     if (!GetTokenInformation(token.get(), TokenUser, user.data(), static_cast<DWORD>(user.size()), &size))
         return {};
     const auto sid = reinterpret_cast<const TOKEN_USER*>(user.data())->User.Sid;
@@ -231,7 +234,7 @@ Snapshot collect() {
                 p.start = ticks(start);
                 p.cpu_us = (ticks(kernel) + ticks(user)) / 10;
                 read_counters(process.get(), p);
-                p.account = account_sid(process.get());
+                p.account = account_sid(process.get(), p);
                 network.attach(p);
                 auto length = static_cast<DWORD>(path.size());
                 if (QueryFullProcessImageNameW(process.get(), 0, path.data(), &length)) {

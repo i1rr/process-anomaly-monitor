@@ -92,6 +92,8 @@ void write_process(std::ostream& out, const Process& p) {
     number(out, p.write_bytes);
     out << ",\"account\":";
     optional_text(out, p.account);
+    out << ",\"privilege\":";
+    optional_text(out, p.privilege);
     out << ",\"file_id\":";
     optional_text(out, p.file_id);
     out << ",\"listeners\":";
@@ -114,6 +116,7 @@ bool Snapshot::append(Process&& process) {
     auto bytes = process.name.size() + process.path.size();
     if (process.file_id) bytes += process.file_id->size();
     if (process.account) bytes += process.account->size();
+    if (process.privilege) bytes += process.privilege->size();
     for (const auto* group : {&process.listeners, &process.peers}) {
         if (*group) {
             for (const auto& endpoint : **group) bytes += sizeof(std::string) + endpoint.size();

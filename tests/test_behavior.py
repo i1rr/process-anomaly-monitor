@@ -36,6 +36,24 @@ def train(n=12, make_row=lambda t: worker(cpu_us=t * 10000)):
 
 
 class BehaviorTests(unittest.TestCase):
+    def test_known_parent_and_user_do_not_authorize_a_new_combination(self):
+        base = new_baseline("demo", "linux")
+        trainer = Detector(base, learning=True)
+        other = process(3, "/opt/other", 1, 3)
+        for i in range(4):
+            row = worker(privilege="caps:0", ppid=3 if i % 2 else 1, euid=0 if i % 2 else 1000)
+            trainer.process(sample(i, row, other))
+        validate_baseline(base, "demo")
+        watch = Detector(base)
+        result, = watch.process(sample(10, worker(privilege="caps:0", euid=0), other))
+        self.assertEqual(result["reasons"], ["new_context"])
+        self.assertEqual(result["severity"], "high")
+        result, = watch.process(sample(11, worker(privilege="caps:1", euid=0), other))
+        self.assertIn("privilege_changed", result["reasons"])
+        base["profiles"][row["path"]]["contexts"].append(["incomplete"])
+        with self.assertRaises(ValueError):
+            validate_baseline(base, "demo")
+
     def test_schema_bounds(self):
         validate(sample(0, worker(peers=None, file_id=None)))
         validate(frame(0, process()))

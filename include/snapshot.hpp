@@ -28,6 +28,7 @@ struct Process {
     std::optional<std::uint64_t> read_bytes;
     std::optional<std::uint64_t> write_bytes;
     std::optional<std::string> account;
+    std::optional<std::string> privilege;
     std::optional<std::string> file_id;
     Endpoints listeners;
     Endpoints peers;

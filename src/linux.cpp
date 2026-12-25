@@ -105,6 +105,9 @@ void read_counters(const fs::path& dir, Process& p) {
     token(ids);
     std::uint32_t effective{};
     if (parse(token(ids), effective)) p.euid = effective;
+    std::uint64_t caps{};
+    auto mask = field(status, "CapEff:");
+    if (parse(token(mask), caps, 16)) p.privilege = "caps:" + std::to_string(caps);
     auto rss = field(status, "VmRSS:");
     std::uint64_t value{};
     if (parse(token(rss), value) && token(rss) == "kB" && value <= max_counter / 1024)

@@ -66,9 +66,9 @@ def candidate(args):
     digest = hashlib.sha256(raw).hexdigest()
     if args.action == "review":
         old = load(root, "baseline.json")[1] if (root / "baseline.json").exists() else new_baseline(SOURCE, PLATFORM)
-        if old.get("tcp_listeners") != base.get("tcp_listeners"):
-            print(encode({"scope": "network_namespace", "before": old.get("tcp_listeners"),
-                          "after": base.get("tcp_listeners")}))
+        for field in sorted((old.keys() | base.keys()) - {"profiles"}):
+            if old.get(field) != base.get(field):
+                print(encode({"scope": field, "before": old.get(field), "after": base.get(field)}))
         keys = sorted(set(old["profiles"]) | set(base["profiles"]))
         for k in keys:
             before, after = old["profiles"].get(k), base["profiles"].get(k)
