@@ -1,0 +1,292 @@
+"""Private local incident journal. Only the owner thread writes the database."""
+from contextlib import contextmanager
+import hashlib
+import json
+import os
+from pathlib import Path
+import secrets
+import sqlite3
+import stat
+import tempfile
+import time
+
+from monitor import private_file, unique_fields
+
+MAX_ROWS = 32768
+MAX_PENDING = 16384
+MAX_BATCH = 512
+MAX_DETAILS = 4096
+DAY = 86400
+HISTORY = 30 * DAY
+COOLDOWN = 600
+RANK = {"info": 0, "review": 1, "suspicious": 2, "high": 3}
+DB_NAME = "incidents.sqlite3"
+
+
+def private_dir(path, create=False):
+    if create:
+        path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    info = path.lstat()
+    if (not stat.S_ISDIR(info.st_mode) or
+            getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        raise ValueError("state directory must be a real directory")
+    if os.name == "posix" and (info.st_uid != os.getuid() or info.st_mode & 0o077):
+        raise ValueError("use a private directory owned by the service account (0700)")
+
+
+def read_private(path, limit):
+    private_file(path)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    with os.fdopen(os.open(path, flags), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or
+                not os.path.samestat(info, path.lstat())):
+            raise ValueError("file changed while opening")
+        raw = stream.read(limit + 1)
+    if len(raw) > limit:
+        raise ValueError("file exceeds size limit")
+    return raw
+
+
+def atomic_write(path, data):
+    private_dir(path.parent)
+    if path.exists() or path.is_symlink():
+        private_file(path)
+    f = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+    tmp = Path(f.name)
+    try:
+        with f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+        if os.name == "posix":
+            fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+@contextmanager
+def single_writer(root):
+    private_dir(root, create=True)
+    path = root / ".lock"
+    if path.exists() or path.is_symlink():
+        private_file(path)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        try:
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            raise RuntimeError("state is already in use") from exc
+        yield
+    finally:
+        os.close(fd)
+
+
+def encode(value):
+    return json.dumps(value, sort_keys=True, ensure_ascii=True, allow_nan=False, separators=(",", ":"))
+
+
+def decode(value):
+    return json.loads(value, object_pairs_hook=unique_fields)
+
+
+def identity(event):
+    # Count repeat observations across respawns without retaining long identity text.
+    keys = ("event", "image", "parent", "account", "euid", "reasons", "reason", "source", "severity")
+    return hashlib.sha256(encode([event.get(k) for k in keys]).encode()).hexdigest()
+
+
+def details(event):
+    data = encode(event)
+    if len(data) <= MAX_DETAILS:
+        return data
+    brief = {"details_truncated": True}
+    for field in ("event", "image", "parent", "pid", "severity", "reason"):
+        if field in event:
+            v = event[field]
+            brief[field] = v[:72] if isinstance(v, str) else v
+    brief["reasons"] = [r[:40] for r in event.get("reasons", [])[:6]]
+    data = encode(brief)
+    return data if len(data) <= MAX_DETAILS else encode({"details_truncated": True})
+
+
+def compact(events):
+    groups = {}
+    omitted = 0
+    for event in events:
+        key = identity(event)
+        count = min(max(event.get("count", 1), 1), 2**31)
+        if key in groups:
+            groups[key][1] += count
+        elif len(groups) < MAX_BATCH:
+            groups[key] = [event, count]
+        else:
+            omitted += count
+    if omitted:
+        event = {"event": "incident_overflow", "severity": "high", "omitted": omitted}
+        groups[identity(event)] = [event, omitted]
+    return groups
+
+
+def connect(root, readonly=False):
+    private_dir(root)
+    path = root / DB_NAME
+    for suffix in ("", "-journal", "-wal", "-shm"):
+        p = Path(str(path) + suffix)
+        if p.exists() or p.is_symlink():
+            private_file(p)
+    if not readonly and not path.exists():
+        os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+    mode = "ro" if readonly else "rw"
+    db = sqlite3.connect(path.absolute().as_uri() + "?mode=" + mode, uri=True, timeout=2)
+    try:
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA trusted_schema=OFF")
+        if hasattr(db, "setconfig"):
+            db.setconfig(sqlite3.SQLITE_DBCONFIG_DEFENSIVE, True)
+        db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 2**20)
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        if version not in (0, 1) or (readonly and version != 1):
+            raise ValueError("unsupported or uninitialized database")
+        if readonly:
+            db.execute("PRAGMA query_only=ON")
+            return db
+        if db.execute("PRAGMA quick_check(1)").fetchone()[0] != "ok":
+            raise ValueError("database failed integrity check")
+        db.execute("PRAGMA journal_mode=DELETE")
+        db.execute("PRAGMA synchronous=EXTRA")
+        page_size = db.execute("PRAGMA page_size").fetchone()[0]
+        db.execute(f"PRAGMA max_page_count={256 * 1024 * 1024 // page_size}")
+        if version == 0:
+            db.executescript("""
+                BEGIN IMMEDIATE;
+                CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT NOT NULL);
+                CREATE TABLE incident(
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, fingerprint TEXT NOT NULL,
+                    first INTEGER NOT NULL, last INTEGER NOT NULL, hits INTEGER NOT NULL,
+                    severity TEXT NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL);
+                CREATE INDEX recent ON incident(fingerprint,id);
+                CREATE INDEX expiry ON incident(last);
+                CREATE TABLE pending(
+                    id TEXT PRIMARY KEY, channel TEXT NOT NULL, created INTEGER NOT NULL,
+                    due INTEGER NOT NULL, attempts INTEGER NOT NULL, payload TEXT NOT NULL);
+                CREATE INDEX delivery ON pending(channel,due);
+                PRAGMA user_version=1;
+                COMMIT;
+            """)
+        return db
+    except BaseException:
+        db.close()
+        raise
+
+
+def get(db, key, default=None):
+    row = db.execute("SELECT v FROM meta WHERE k=?", (key,)).fetchone()
+    return decode(row[0]) if row else default
+
+
+def put(db, key, value):
+    db.execute("INSERT OR REPLACE INTO meta VALUES (?,?)", (key, encode(value)))
+
+
+def entries(db, limit=100, minimum="info", after=None):
+    levels = [k for k, n in RANK.items() if n >= RANK[minimum]]
+    placeholders = ",".join("?" for _ in levels)
+    condition, order = ("id>?", "id ASC") if after is not None else ("id>?", "last DESC,id DESC")
+    sql = (f"SELECT * FROM incident WHERE severity IN ({placeholders}) AND {condition} "
+           f"ORDER BY {order} LIMIT ?")
+    for row in db.execute(sql, (*levels, after or 0, limit)):
+        yield {"id": row["id"], "first": row["first"], "last": row["last"], "hits": row["hits"],
+               "severity": row["severity"], "event": row["kind"], "evidence": decode(row["body"])}
+
+
+class Ledger:
+    def __init__(self, root, channels=()):
+        self.db = connect(root)
+        self.channels = tuple(channels)
+        self.cleanup_due = 0
+
+    def close(self):
+        self.db.close()
+
+    def record(self, events=(), changes=None, now=None):
+        now = int(time.time()) if now is None else now
+        db = self.db
+        notice = {}
+        total = 0
+        groups = compact(events)
+        with db:
+            for key, (event, count) in groups.items():
+                last = db.execute("SELECT id,last FROM incident WHERE fingerprint=? ORDER BY id DESC LIMIT 1",
+                                  (key,)).fetchone()
+                data = details(event)
+                if last and 0 <= now - last["last"] < COOLDOWN:
+                    db.execute("UPDATE incident SET last=?,hits=hits+?,body=? WHERE id=?",
+                               (now, count, data, last["id"]))
+                    continue
+                severity = event.get("severity", "info")
+                kind = event["event"]
+                db.execute("INSERT INTO incident(fingerprint,first,last,hits,severity,kind,body) "
+                           "VALUES (?,?,?,?,?,?,?)", (key, now, now, count, severity, kind, data))
+                total += 1
+                if severity == "high" or kind in ("monitor_restored", "source_restored", "remote_restored"):
+                    # Categories are fixed by the program. Never put process metadata in the outbox.
+                    category = "anomaly" if kind == "anomaly" else kind
+                    notice[category] = notice.get(category, 0) + count
+            for k, v in (changes or {}).items():
+                put(db, k, v)
+            if notice and self.channels:
+                slots = MAX_PENDING - db.execute("SELECT count(*) FROM pending").fetchone()[0]
+                if slots < len(self.channels):
+                    put(db, "undeliverable", get(db, "undeliverable", 0) + sum(notice.values()))
+                    put(db, "queue_full_at", now)
+                else:
+                    for channel in self.channels:
+                        msg = {"id": secrets.token_hex(16), "time": now, "counts": notice}
+                        db.execute("INSERT INTO pending VALUES(?,?,?,?,0,?)",
+                                   (msg["id"], channel, now, now, encode(msg)))
+            if now >= self.cleanup_due or total:
+                if now >= self.cleanup_due:
+                    db.execute("DELETE FROM incident WHERE last<?", (now - HISTORY,))
+                    self.cleanup_due = now + 3600
+                if total and db.execute("SELECT max(id) FROM incident").fetchone()[0] > MAX_ROWS:
+                    excess = db.execute("SELECT count(*) FROM incident").fetchone()[0] - MAX_ROWS
+                    if excess > 0:
+                        db.execute("DELETE FROM incident WHERE id IN "
+                                   "(SELECT id FROM incident ORDER BY last,id LIMIT ?)", (excess,))
+                        put(db, "expired_by_size", get(db, "expired_by_size", 0) + excess)
+        return total
+
+    def next_delivery(self, channel, now):
+        if get(self.db, "next." + channel, 0) > now:
+            return []
+        return [decode(row[0]) for row in self.db.execute(
+            "SELECT payload FROM pending WHERE channel=? AND due<=? ORDER BY due,id LIMIT 128",
+            (channel, now))]
+
+    def delivered(self, channel, messages, ok, now, jitter=0):
+        db = self.db
+        ids = [(m["id"], channel) for m in messages]
+        with db:
+            if ok:
+                db.executemany("DELETE FROM pending WHERE id=? AND channel=?", ids)
+                put(db, "failure." + channel, None)
+                wait = 60
+            else:
+                failures = get(db, "failure." + channel) or {"since": now, "attempts": 0}
+                failures["attempts"] += 1
+                put(db, "failure." + channel, failures)
+                wait = min(900, 5 * 2**min(8, failures["attempts"] - 1) + jitter)
+                db.executemany("UPDATE pending SET attempts=attempts+1,due=? WHERE id=? AND channel=?",
+                               [(now + wait, *i) for i in ids])
+            put(db, "next." + channel, now + wait)

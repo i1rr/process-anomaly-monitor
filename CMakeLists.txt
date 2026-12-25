@@ -63,5 +63,7 @@ if(BUILD_TESTING)
         set_tests_properties(observer PROPERTIES TIMEOUT 60)
         add_test(NAME notifications COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_notify.py")
+        add_test(NAME ledger COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_ledger.py")
     endif()
 endif()
