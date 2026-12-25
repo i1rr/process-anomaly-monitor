@@ -30,6 +30,7 @@ struct Process {
     std::optional<std::string> account;
     std::optional<std::string> privilege;
     std::optional<std::string> file_id;
+    std::optional<std::string> isolation;
     Endpoints listeners;
     Endpoints peers;
 };
@@ -50,6 +51,9 @@ private:
 
 bool add_endpoint(Endpoints& group, const std::string& endpoint);
 Snapshot collect();
+#ifdef __linux__
+void start_socket_reader();
+#endif
 Snapshot read_proc(const std::filesystem::path& root, std::uint64_t ticks_per_second);
 void write_snapshot(std::ostream& out, const Snapshot& data, std::int64_t monotonic_ms,
                     std::uint64_t sequence = 1);

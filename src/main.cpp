@@ -2,6 +2,7 @@
 
 #include <charconv>
 #include <chrono>
+#include <cstdlib>
 #include <iostream>
 #include <stdexcept>
 #include <string_view>
@@ -24,6 +25,9 @@ int main(int argc, char** argv) try {
         return argc == 2 && std::string_view(argv[1]) == "--help" ? 0 : 2;
     }
 
+#ifdef __linux__
+    if (std::getenv("MONITOR_SOCKET_READER")) monitor::start_socket_reader();
+#endif
     std::uint64_t sequence = 0;
     do {
         const auto now = steady_clock::now();

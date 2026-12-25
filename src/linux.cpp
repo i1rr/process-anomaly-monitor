@@ -14,9 +14,14 @@
 #include <cstring>
 #include <dirent.h>
 #include <fcntl.h>
+#include <algorithm>
+#include <linux/capability.h>
+#include <linux/filter.h>
+#include <linux/seccomp.h>
 #include <memory>
 #include <set>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 #include <unordered_map>
 #include <unordered_set>
@@ -141,7 +146,7 @@ struct FileDescriptor {
 
 using Mounts = std::unordered_set<std::uint64_t>;
 
-void add_local_mounts(Mounts& result, const char* table) {
+void add_local_mounts(Mounts& result, const char* table, bool container = false) {
     std::ifstream input(table);
     std::array<char, 8192> buffer;
     for (int i = 0; i < 4096 && input.getline(buffer.data(), static_cast<std::streamsize>(buffer.size())); ++i) {
@@ -151,7 +156,8 @@ void add_local_mounts(Mounts& result, const char* table) {
         auto details = line.substr(separator + 3);
         const auto type = token(details);
         std::uint64_t id{};
-        if ((type == "ext4" || type == "xfs" || type == "btrfs" || type == "tmpfs" ||
+        if (((container && type == "overlay") ||
+             type == "ext4" || type == "xfs" || type == "btrfs" || type == "tmpfs" ||
              type == "f2fs" || type == "ext3" || type == "ext2" || type == "squashfs") &&
             parse(token(line), id)) result.insert(id);
     }
@@ -217,6 +223,103 @@ struct CloseDirectory {
     void operator()(DIR* directory) const { ::closedir(directory); }
 };
 
+// A single-purpose child lists descriptor directories. It has no command
+// language, path input, network connection or access to the output stream.
+struct DirectoryRequest { std::uint32_t pid, limit; };
+struct DirectoryReply {
+    std::uint32_t handles{}, sockets{};
+    std::uint32_t complete{};
+    std::array<std::uint64_t, 4096> inodes{};
+};
+
+bool transfer(int fd, void* data, std::size_t bytes, bool send) {
+    auto* chunk = static_cast<char*>(data);
+    while (bytes) {
+        const auto n = send ? ::write(fd, chunk, bytes) : ::read(fd, chunk, bytes);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return false;
+        const auto count = static_cast<std::size_t>(n);
+        bytes -= count;
+        chunk += count;
+    }
+    return true;
+}
+
+int request_pipe = -1, reply_pipe = -1;
+
+void enumerate(const fs::path& dir, std::size_t budget, DirectoryReply& reply) {
+    std::unique_ptr<DIR, CloseDirectory> fd(::opendir((dir / "fd").c_str()));
+    if (!fd) return;
+    for (;;) {
+        errno = 0;
+        const auto* entry = ::readdir(fd.get());
+        if (!entry) {
+            reply.complete = errno == 0 ? 1u : 0u;
+            return;
+        }
+        if (entry->d_name[0] == '.') continue;
+        if (reply.handles >= std::min(budget, reply.inodes.size())) return;
+        ++reply.handles;
+        std::array<char, 40> buffer;
+        const auto size = ::readlinkat(::dirfd(fd.get()), entry->d_name, buffer.data(), buffer.size());
+        if (size < 0) return;
+        const View value(buffer.data(), static_cast<std::size_t>(size));
+        std::uint64_t inode{};
+        if (value.starts_with("socket:[") && value.ends_with(']') &&
+            parse(value.substr(8, value.size() - 9), inode))
+            reply.inodes[reply.sockets++] = inode;
+    }
+}
+
+void reader(int input, int output) {
+    // Stack a second filter on the service's existing syscall allowlist.
+    // No open of a regular file, even through procfs magic links. No more
+    // children or capability changes. The only data channel is the pipe.
+    sock_filter rules[] = {
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(seccomp_data, nr)),
+#ifdef SYS_open
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_open, 0, 1),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM),
+#endif
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_clone, 0, 1),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_capset, 0, 1),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_openat, 0, 4),
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(seccomp_data, args[2])),
+        BPF_JUMP(BPF_JMP | BPF_JSET | BPF_K, O_WRONLY | O_RDWR | O_CREAT | O_TRUNC | O_PATH, 1, 0),
+        BPF_JUMP(BPF_JMP | BPF_JSET | BPF_K, O_DIRECTORY, 1, 0),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW)
+    };
+    sock_fprog program{static_cast<unsigned short>(std::size(rules)), rules};
+    if (::syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, 0, &program) != 0) ::_exit(1);
+    // Fail closed if an ordinary open is possible or the restriction is absent.
+    if (::open("/proc/self/stat", O_RDONLY | O_CLOEXEC) != -1 || errno != EPERM) ::_exit(1);
+    DirectoryRequest req{};
+    while (transfer(input, &req, sizeof(req), false)) {
+        if (!req.pid || req.limit > 4096) ::_exit(1);
+        DirectoryReply reply{};
+        enumerate(fs::path("/proc") / std::to_string(req.pid), req.limit, reply);
+        if (!transfer(output, &reply, offsetof(DirectoryReply, inodes), true) ||
+            !transfer(output, reply.inodes.data(), reply.sockets * sizeof(std::uint64_t), true)) ::_exit(1);
+    }
+    ::_exit(0);
+}
+
+void descriptors(const fs::path& dir, Process& p, std::size_t budget, DirectoryReply& reply) {
+    if (request_pipe < 0) {
+        enumerate(dir, budget, reply);
+        return;
+    }
+    DirectoryRequest req{p.pid, static_cast<std::uint32_t>(std::min<std::size_t>(budget, 4096))};
+    if (!transfer(request_pipe, &req, sizeof(req), true) ||
+        !transfer(reply_pipe, &reply, offsetof(DirectoryReply, inodes), false) ||
+        reply.handles > req.limit || reply.sockets > reply.handles || reply.complete > 1 ||
+        !transfer(reply_pipe, reply.inodes.data(), reply.sockets * sizeof(std::uint64_t), false))
+        throw std::runtime_error("descriptor reader unavailable");
+}
+
 struct Network {
     std::unordered_map<std::uint64_t, Endpoint> sockets;
     std::set<std::string> tcp_listeners;
@@ -268,7 +371,8 @@ struct Network {
         if (!table.eof()) limited = true;
     }
 
-    explicit Network(const fs::path& root) : current_ns(link_text(root / "self/ns/net")) {
+    Network(const fs::path& root, std::string ns, std::size_t budget = 32768)
+        : current_ns(std::move(ns)), remaining_rows(budget) {
         if (current_ns.empty()) {
             limited = true;
             return;
@@ -280,54 +384,22 @@ struct Network {
     }
 
     void attach(const fs::path& dir, Process& p) {
-        std::unique_ptr<DIR, CloseDirectory> fd(::opendir((dir / "fd").c_str()));
-        if (!fd) {
-            // Linux 6.2+ exposes an aggregate count even when per-descriptor
-            // enumeration is denied. Older kernels report zero for unknown.
+        DirectoryReply reply{};
+        descriptors(dir, p, remaining_fds, reply);
+        remaining_fds -= reply.handles;
+        if (!reply.complete) {
             struct stat info{};
             if (::lstat((dir / "fd").c_str(), &info) == 0 && S_ISDIR(info.st_mode) && info.st_size > 0)
                 p.handles = static_cast<std::uint64_t>(info.st_size);
+            if (!remaining_fds || reply.handles >= 4096) limited = true;
             return;
         }
-        const int directory = ::dirfd(fd.get());
-        const bool visible = available && current_ns == link_text(dir / "ns/net");
-        if (visible) {
-            p.listeners.emplace();
-            p.peers.emplace();
-        }
-        std::uint64_t count = 0;
-        for (;;) {
-            errno = 0;
-            const auto* entry = ::readdir(fd.get());
-            if (!entry) {
-                if (!errno) p.handles = count;
-                else limited = true;
-                return;
-            }
-            if (entry->d_name[0] == '.') continue;
-            if (!remaining_fds || count >= 4096) {
-                limited = true;
-                // Recent kernels expose the descriptor count in the fd directory size.
-                struct stat info{};
-                if (::fstat(directory, &info) == 0 && info.st_size > 0)
-                    p.handles = static_cast<std::uint64_t>(info.st_size);
-                return;
-            }
-            --remaining_fds;
-            ++count;
-            if (!visible || sockets.empty()) continue;
-            // Inspect the link itself only. Never open another process's descriptors.
-            std::array<char, 40> buffer;
-            const auto size = ::readlinkat(directory, entry->d_name, buffer.data(), buffer.size());
-            if (size < 0) {
-                if (errno != ENOENT) limited = true;
-                continue;
-            }
-            const View value(buffer.data(), static_cast<std::size_t>(size));
-            std::uint64_t inode{};
-            if (!value.starts_with("socket:[") || !value.ends_with(']') ||
-                !parse(value.substr(8, value.size() - 9), inode)) continue;
-            if (const auto found = sockets.find(inode); found != sockets.end()) {
+        p.handles = reply.handles;
+        if (!available || limited || current_ns != link_text(dir / "ns/net")) return;
+        p.listeners.emplace();
+        p.peers.emplace();
+        for (std::size_t i = 0; i < reply.sockets; ++i) {
+            if (const auto found = sockets.find(reply.inodes[i]); found != sockets.end()) {
                 const auto& socket = found->second;
                 if (!add_endpoint(socket.peer ? p.peers : p.listeners, socket.address)) limited = true;
             }
@@ -343,10 +415,16 @@ Snapshot read_proc(const fs::path& root, std::uint64_t ticks_per_second) {
     Snapshot result;
 #ifdef __linux__
     result.boot_id = read_boot(root);
-    Network network(root);
+    Network network(root, link_text(root / "self/ns/net"));
     if (network.available)
         result.tcp_listeners.emplace(network.tcp_listeners.begin(), network.tcp_listeners.end());
     const auto local = root == "/proc" ? local_mounts() : Mounts{};
+    const auto host_pid = link_text(root / "1/ns/pid");
+    const auto host_mnt = link_text(root / "1/ns/mnt");
+    std::unordered_map<std::string, Network> networks;
+    std::unordered_map<std::string, Mounts> mounts;
+    std::size_t extra_rows = 32768;
+    std::size_t extra_fds = 65536;
 #endif
     for (const auto& item : fs::directory_iterator(root)) {
         const auto& dir = item.path();
@@ -361,8 +439,53 @@ Snapshot read_proc(const fs::path& root, std::uint64_t ticks_per_second) {
         p->path = link_text(dir / "exe");
         read_counters(dir, *p);
 #ifdef __linux__
-        p->file_id = image_identity(dir, local, p->path);
-        network.attach(dir, *p);
+        const auto net = link_text(dir / "ns/net");
+        const auto mnt = link_text(dir / "ns/mnt");
+        const auto pidns = link_text(dir / "ns/pid");
+        const auto scoped = !net.empty() && !mnt.empty() && !pidns.empty() &&
+                            !host_pid.empty() && !host_mnt.empty() && !network.current_ns.empty();
+        std::array<char, 2048> cg{};
+        const auto group = read_prefix(dir / "cgroup", cg);
+        const bool docker = group.find("/docker/") != View::npos || group.find("/docker-") != View::npos;
+        const bool isolated = docker || net != network.current_ns || pidns != host_pid || mnt != host_mnt;
+        p->isolation = !scoped ? "unknown" : !isolated ? "host" :
+            (docker ? "docker " : "isolated ") + pidns + " " + mnt + " " + net;
+        const Mounts* allowed = &local;
+        if (root == "/proc" && scoped && mnt != host_mnt && (docker || pidns != host_pid) &&
+            (mounts.contains(mnt) || mounts.size() < 32)) {
+            auto [it, added] = mounts.try_emplace(mnt);
+            if (added) add_local_mounts(it->second, (dir / "mountinfo").c_str(), true);
+            allowed = &it->second;
+        }
+        p->file_id = image_identity(dir, *allowed, p->path);
+        // Read the kernel's tables for the target namespace, never enter it.
+        // A missing, over-budget or changing table is unknown, never empty.
+        Network* table = &network;
+        if (!net.empty() && net != network.current_ns) {
+            table = nullptr;
+            if (networks.contains(net) || (extra_rows && networks.size() < 32)) {
+                auto [it, added] = networks.try_emplace(net, dir, net, extra_rows);
+                if (added) {
+                    extra_rows = it->second.remaining_rows;
+                    if (link_text(dir / "ns/net") != net) it->second.limited = true;
+                }
+                table = &it->second;
+            }
+        }
+        if (table) {
+            if (table != &network) table->remaining_fds = extra_fds;
+            table->attach(dir, *p);
+            if (table != &network) extra_fds = table->remaining_fds;
+            if (table->limited && p->listeners && p->listeners->empty() && p->peers && p->peers->empty()) {
+                p->listeners.reset();
+                p->peers.reset();
+            }
+        }
+        if (net != link_text(dir / "ns/net") || mnt != link_text(dir / "ns/mnt") ||
+            pidns != link_text(dir / "ns/pid")) {
+            ++result.skipped;
+            continue;
+        }
 #endif
         const auto check = read_stat(dir / "stat", ticks_per_second);
         if (!check || check->start != p->start || check->pid != p->pid || check->name != p->name ||
@@ -379,6 +502,38 @@ Snapshot read_proc(const fs::path& root, std::uint64_t ticks_per_second) {
 }
 
 #ifdef __linux__
+void start_socket_reader() {
+    int requests[2]{}, replies[2]{};
+    if (::pipe2(requests, O_CLOEXEC) || ::pipe2(replies, O_CLOEXEC))
+        throw std::runtime_error("descriptor pipes unavailable");
+    const auto child = ::fork();
+    if (child < 0) throw std::runtime_error("descriptor reader unavailable");
+    if (child == 0) {
+        ::close(requests[1]);
+        ::close(replies[0]);
+        ::close(STDIN_FILENO);
+        ::close(STDOUT_FILENO);
+        ::close(STDERR_FILENO);
+        reader(requests[0], replies[1]);
+        ::_exit(1);
+    }
+    ::close(requests[0]);
+    ::close(replies[1]);
+    // Drop the directory override permanently in the sampler before reading
+    // metadata. Never add any right that was absent in the calling process.
+    __user_cap_header_struct header{_LINUX_CAPABILITY_VERSION_3, 0};
+    __user_cap_data_struct caps[2]{};
+    if (::syscall(SYS_capget, &header, caps)) throw std::runtime_error("capability query failed");
+    constexpr auto keep = 1u << CAP_SYS_PTRACE;
+    caps[0].effective &= keep;
+    caps[0].permitted &= keep;
+    caps[0].inheritable &= keep;
+    caps[1] = {};
+    if (::syscall(SYS_capset, &header, caps)) throw std::runtime_error("capability drop failed");
+    request_pipe = requests[1];
+    reply_pipe = replies[0];
+}
+
 Snapshot collect() {
     const auto hz = sysconf(_SC_CLK_TCK);
     if (hz < 1) throw std::runtime_error("cannot read clock tick rate");

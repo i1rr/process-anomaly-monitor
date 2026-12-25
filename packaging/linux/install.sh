@@ -40,8 +40,12 @@ parser.add_argument("action", choices=("install", "rollback", "uninstall"), narg
 parser.add_argument("--user", action="store_true", help="install for this account using systemd --user")
 parser.add_argument("--system-scope", action="store_true",
                     help="opt into a separate system sampler with CAP_SYS_PTRACE")
+parser.add_argument("--socket-owners", action="store_true",
+                    help="also read descriptor directories in the isolated system sampler (requires seccomp)")
 parser.add_argument("--no-start", action="store_true", help="stage files offline without calling systemctl")
 args = parser.parse_args(sys.argv[2:])
+if args.socket_owners and not args.system_scope:
+    parser.error("--socket-owners requires --system-scope")
 
 
 def require(test, message):
@@ -237,7 +241,7 @@ exec /usr/bin/python3 -I -B "$root/scripts/agent.py" "$@"
             shutil.rmtree(tmp)
 
 
-def units(target, scoped):
+def units(target, scoped, sockets=False):
     folder = target / "packaging/linux"
     main = regular(folder / template)
     if not scoped:
@@ -250,6 +254,14 @@ def units(target, scoped):
     main = main.replace(binary, f"--socket {STREAM}".encode())
     main = main.replace(b"[Unit]\n", f"[Unit]\nRequires={SOCKET}\nAfter={SOCKET}\n".encode())
     result = {p: regular(folder / p.name) for p in collector_units}
+    if sockets:
+        path = unit.with_name(SAMPLER)
+        data = result[path]
+        require(b"# Optional descriptor reader" in data and data.count(b"=CAP_SYS_PTRACE\n") == 2,
+                "Release has no isolated descriptor reader.")
+        data = data.replace(b"=CAP_SYS_PTRACE\n", b"=CAP_SYS_PTRACE CAP_DAC_READ_SEARCH\n")
+        result[path] = data.replace(b"TasksMax=1", b"TasksMax=2") + (b"\nEnvironment=MONITOR_SOCKET_READER=1\n"
+                               b"SystemCallFilter=clone pipe2 capget capset seccomp\n")
     result[unit] = main
     return result
 
@@ -260,7 +272,9 @@ def managed_units(old):
     if not installed and not old:
         return {}
     require(old, "Found pre-existing units outside this installation.")
-    expected = units(old, bool(installed.difference({unit})))
+    sampler = unit.with_name(SAMPLER)
+    sockets = sampler in installed and b"MONITOR_SOCKET_READER=1" in regular(sampler)
+    expected = units(old, bool(installed.difference({unit})), sockets)
     require(installed == expected.keys(), "Managed unit files are missing.")
     for path, content in expected.items():
         info = path.lstat()
@@ -337,7 +351,7 @@ def operate():
         target = prior
     else:
         target = stage()
-    selected = units(target, args.system_scope)
+    selected = units(target, args.system_scope, args.socket_owners)
     state_directory()
     if args.system_scope:
         check_scope(was_scoped)

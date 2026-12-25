@@ -12,6 +12,7 @@ ExecStart=/opt/process-anomaly-monitor/current/process-anomaly-monitor --interva
 StandardInput=null
 StandardOutput=socket
 StandardError=null
+# Optional descriptor reader requires a directory-only seccomp worker.
 CapabilityBoundingSet=CAP_SYS_PTRACE
 AmbientCapabilities=CAP_SYS_PTRACE
 NoNewPrivileges=yes

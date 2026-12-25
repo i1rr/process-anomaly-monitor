@@ -29,6 +29,15 @@ def learn(cpu_per_second=0):
 
 
 class DetectorTests(unittest.TestCase):
+    def test_same_path_different_namespaces_and_temp_detection(self):
+        d = Detector(new_baseline("demo", "linux"))
+        rows = [dict(process(2, "/tmp/worker"), isolation="docker pid:[2] mnt:[2] net:[2]"),
+                dict(process(3, "/tmp/worker"), isolation="docker pid:[3] mnt:[3] net:[3]"),
+                dict(process(4, "/tmp/worker"), isolation="host")]
+        events = [e for e in d.process(frame(1, *rows)) if e["event"] == "anomaly"]
+        self.assertEqual(len({e["image"] for e in events}), 3)
+        self.assertTrue(all("temporary_image" in e["reasons"] for e in events))
+
     def test_learning_capacity_is_bounded(self):
         detector = Detector(new_baseline("demo", "linux"), learning=True)
         with patch("detector.MAX_PROFILES", 2):

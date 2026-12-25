@@ -162,6 +162,23 @@ with tempfile.TemporaryDirectory(prefix="monitor-system-") as scratch:
         call(cli, "learn", "--samples", "4", user=agent, timeout=45)
         learned = json.loads((state / "candidate.json").read_text())
         assert learned["min_resolved"] > before
+        print("Checking isolated descriptor reader", flush=True)
+        call("sh", installer, "install", "--system-scope", "--socket-owners")
+        coverage()
+        sampler, = active_helpers()
+        status = process_status(sampler)
+        assert int(status["Uid"].split()[1]) not in (0, agent.pw_uid)
+        assert int(status["NoNewPrivs"]) == 1 and int(status["Seccomp"]) == 2
+        for key in ("CapEff", "CapPrm", "CapAmb"):
+            assert int(status[key], 16) == 1 << 19
+        sampler_pid = int(call("systemctl", "show", "-p", "MainPID", "--value", sampler))
+        child, = Path(f"/proc/{sampler_pid}/task/{sampler_pid}/children").read_text().split()
+        worker = dict(line.split(":", 1) for line in Path(f"/proc/{int(child)}/status").read_text().splitlines())
+        assert int(worker["CapEff"], 16) == (1 << 19) | (1 << 2)
+        assert int(worker["Seccomp_filters"]) > int(status["Seccomp_filters"])
+        assert worker["Uid"] == status["Uid"]
+        current = json.loads(call(cli, "status", user=agent, accepted=(0, 1)))
+        assert current["network_visible"] > 1
         print("Checking scope removal during service upgrade", flush=True)
         (package / "VERSION").write_text("999.0.0-test\n")
         call("sh", installer, "install")

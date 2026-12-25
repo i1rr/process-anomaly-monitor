@@ -149,6 +149,24 @@ void check_sockets(Fixture& proc) {
     const auto limited = monitor::read_proc(proc.root, 100);
     require(limited.net_limited && !limited.processes.at(0).listeners &&
             !limited.processes.at(0).peers, "namespace and malformed input");
+    fs::create_directories(proc.root / "1/ns");
+    for (const auto* kind : {"pid", "mnt"}) {
+        fs::create_symlink(std::string(kind) + ":[1]", proc.root / "1/ns" / kind);
+        fs::create_symlink(std::string(kind) + ":[2]", proc.root / "72/ns" / kind);
+    }
+    std::ofstream(proc.root / "72/cgroup") << "0::/system.slice/docker-test.scope\n";
+    fs::create_directories(proc.root / "72/net");
+    for (const auto* protocol : {"tcp", "udp", "tcp6", "udp6"})
+        std::ofstream(proc.root / "72/net" / protocol) << " sl local_address rem_address st ... inode\n";
+    std::ofstream(proc.root / "72/net/tcp", std::ios::app)
+        << " 0: 0100007F:0050 00000000:0000 0A 0:0 0:0 0 10 0 123\n";
+    const auto isolated = monitor::read_proc(proc.root, 100);
+    const auto& peer = isolated.processes.at(0);
+    require(peer.isolation && peer.isolation->starts_with("docker ") && peer.listeners &&
+            peer.listeners->size() == 1 && peer.listeners->front() == "tcp:127.0.0.1:80",
+            "same inode in another namespace is resolved only there");
+    fs::remove(proc.root / "72/net/tcp6");
+    require(!monitor::read_proc(proc.root, 100).processes.at(0).peers, "incomplete container network stays unknown");
 }
 #endif
 }

@@ -96,6 +96,10 @@ void write_process(std::ostream& out, const Process& p) {
     optional_text(out, p.privilege);
     out << ",\"file_id\":";
     optional_text(out, p.file_id);
+    if (p.isolation) {
+        out << ",\"isolation\":";
+        write_string(out, *p.isolation);
+    }
     out << ",\"listeners\":";
     endpoints(out, p.listeners);
     out << ",\"peers\":";
@@ -115,6 +119,7 @@ bool add_endpoint(Endpoints& group, const std::string& endpoint) {
 bool Snapshot::append(Process&& process) {
     auto bytes = process.name.size() + process.path.size();
     if (process.file_id) bytes += process.file_id->size();
+    if (process.isolation) bytes += process.isolation->size();
     if (process.account) bytes += process.account->size();
     if (process.privilege) bytes += process.privilege->size();
     for (const auto* group : {&process.listeners, &process.peers}) {

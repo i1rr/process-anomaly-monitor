@@ -27,7 +27,7 @@ FIELDS = {"pid", "ppid", "name", "path", "start", "cpu_us", "euid"}
 GAUGES = ("rss_bytes", "threads", "handles")
 COUNTERS = ("cpu_us", "read_bytes", "write_bytes")
 ENDPOINTS = ("listeners", "peers")
-EXTRA = {*GAUGES, *COUNTERS, "account", "file_id", "privilege", *ENDPOINTS}
+EXTRA = {*GAUGES, *COUNTERS, "account", "file_id", "privilege", "isolation", *ENDPOINTS}
 HEADERS = {"time_ms", "processes", "platform", "skipped", "version", "seq", "boot_id",
            "net_limited", "truncated", "tcp_listeners"}
 MIB = 1024 * 1024
@@ -92,7 +92,7 @@ def validate(frame):
                 or any(p.get(k) is not None and not counter(p[k])
                        for k in ("start", "euid", *COUNTERS, *GAUGES))
                 or not text(p["path"], 32768, empty=True) or not text(p["name"], 1024, empty=True)
-                or any(p.get(k) is not None and not text(p[k], 256) for k in ("account", "file_id", "privilege"))
+                or any(p.get(k) is not None and not text(p[k], 256) for k in ("account", "file_id", "privilege", "isolation"))
                 or any(p.get(k) is not None and (not isinstance(p[k], list) or len(p[k]) > 64
                        or not all(text(x, 96) for x in p[k])) for k in ENDPOINTS)):
             raise ValueError("invalid process record")
@@ -102,6 +102,8 @@ def validate(frame):
 def image(p, platform):
     # Keep limited visibility distinct from a verified executable path.
     value = p["path"] or "name:" + p["name"]
+    if platform == "linux" and (p.get("isolation") or "").startswith(("docker ", "isolated ")):
+        return "[" + p["isolation"] + "]" + value
     return value.replace("\\", "/").casefold() if platform == "windows" else value
 
 
@@ -123,7 +125,7 @@ def reasons_for(p, key, parent, profile, sustained, platform, ancestor=None):
     if profile is None:
         reasons.append("new_image" if p["path"] else "new_name")
         temporary = ("/temp/" in key or "/tmp/" in key) if platform == "windows" else (
-            key.startswith(("/tmp/", "/var/tmp/", "/dev/shm/")))
+            p["path"].startswith(("/tmp/", "/var/tmp/", "/dev/shm/")))
         if p["path"] and temporary:
             reasons.append("temporary_image")
     else:
