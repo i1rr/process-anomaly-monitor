@@ -17,6 +17,7 @@ import threading
 import time
 
 from detector import Detector, new_baseline, validate, validate_baseline
+from notify import Ntfy, Push
 
 MAX_FRAME = 16 * 1024 * 1024
 COOLDOWN = 600
@@ -59,7 +60,8 @@ def snapshots(cmd, timeout):
     mailbox = queue.Queue(maxsize=2)
     stopped = threading.Event()
     # Suppress untrusted SSH banners and process output on the observer's terminal.
-    with subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+    env = {k: v for k, v in os.environ.items() if not k.startswith("MONITOR_NTFY_")}
+    with subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL) as child:
         reader = threading.Thread(target=read_frames, args=(child.stdout, mailbox, stopped), daemon=True)
         reader.start()
@@ -185,6 +187,7 @@ def main():
     parser.add_argument("--interval", type=int, default=5, help="seconds between snapshots (default 5)")
     parser.add_argument("--samples", type=int, help="learning samples (default 60, minimum 4)")
     parser.add_argument("--once", action="store_true", help="watch one snapshot and exit")
+    parser.add_argument("--ntfy", action="store_true", help="send high priority alerts to a private ntfy topic")
     args = parser.parse_args()
     if not 1 <= args.interval <= 3600:
         parser.error("interval must be 1 to 3600 seconds")
@@ -192,6 +195,8 @@ def main():
         parser.error("learn requires at least four samples and does not accept --once")
     if args.mode == "watch" and args.samples is not None:
         parser.error("--samples is only for learning")
+    if args.mode == "learn" and args.ntfy:
+        parser.error("--ntfy is only for watch mode")
 
     if os.name == "posix":
         os.umask(0o077)
@@ -209,6 +214,9 @@ def main():
         base = json.load(file)
     validate_baseline(base, source)
     emit = report(source, str(path) + ".events.jsonl")
+    if args.ntfy:
+        with Push(Ntfy.from_env(), emit) as push:
+            return run_watch(cmd, timeout, Watch(base, push.emit), args.once)
     return run_watch(cmd, timeout, Watch(base, emit), args.once)
 
 
