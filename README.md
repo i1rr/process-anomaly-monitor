@@ -49,6 +49,8 @@ The default is a five-second sampler. Existing Linux Audit or Windows Security e
 
 ## Use the features you need
 
+For a Windows desktop, the [standard-account sign-in and daily report guide](https://github.com/i1rr/process-anomaly-monitor/blob/main/docs/windows-user.md) explains how to review Windows and an optional Linux agent in one private report.
+
 - **Local only** is the default. Use the offline HTML report, terminal summary or filtered JSON. No messages leave the host.
 - **Optional reports** can use authenticated HTTPS webhooks, email over TLS or Telegram. Configure only the channels you choose. See [delivery settings and retries](docs/operations.md).
 - **Independent observation** can run on a separate always-on machine over SSH. It reads redacted records, checks progress and retains a separate history. Neither host requires a new network listener.
