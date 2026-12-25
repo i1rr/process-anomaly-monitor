@@ -134,9 +134,6 @@ def bind(events, frame, policy, session, complete):
         if len(key) <= 512 and len(ancestor) <= 512:
             e["role"] = role(policy, key, ancestor, p, parent)
         if "sustained_cpu" in e["reasons"]:
-            # A session never transfers to another process or across a service restart.
-            e["scope"] = digest([scope, session, run])
-            e["session"] = session
             e["cpu_band"] = math.ceil(e["cpu_percent"] / 25) * 25
         if (not complete or not parent or not p["path"] or not parent["path"]
                 or len(key) > 512 or len(ancestor) > 512 or not p["start"]
@@ -154,6 +151,9 @@ def bind(events, frame, policy, session, complete):
         if e["severity"] == "review" and e["reasons"] in (["new_parent"], ["new_image"]):
             e["eligible"] = "remember"
         elif e["reasons"] == ["sustained_cpu"] and 0 < e["cpu_band"] <= 6400:
+            # A session never transfers to another process or across a service restart.
+            e["scope"] = digest([scope, session, run])
+            e["session"] = session
             e["eligible"] = "session"
 
 

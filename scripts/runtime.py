@@ -227,8 +227,12 @@ class Service:
         for event in events:
             if event.get("run"):
                 run = event["run"]
-                mark = (event["scope"], event.get("cpu_band"), event.get("parent_start"))
                 previous = self.episodes.get(run)
+                # A falling CPU rate within one continuous episode cannot
+                # exceed a previously reviewed ceiling. A higher band can.
+                if previous and "cpu_band" in event and previous[0][0] == event["scope"]:
+                    event["cpu_band"] = max(event["cpu_band"], previous[0][1])
+                mark = (event["scope"], event.get("cpu_band"), event.get("parent_start"))
                 episode = previous[1] if previous and previous[0] == mark else secrets.token_hex(8)
                 event["episode"] = episode
                 if event.get("eligible") == "session":

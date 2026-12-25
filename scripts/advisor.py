@@ -2,6 +2,7 @@
 import http.client
 import re
 import ssl
+import threading
 from urllib.parse import urlsplit
 
 from detector import HIGH, SUSPICIOUS
@@ -62,6 +63,22 @@ def facts(row, health, others=()):
 
 
 def ask(cfg, evidence):
+    # A slow or misbehaving provider must not hold the UI indefinitely.
+    results = []
+    def request():
+        try:
+            results.append(_request(cfg, evidence))
+        except ValueError:
+            pass
+    worker = threading.Thread(target=request, daemon=True)
+    worker.start()
+    worker.join(15)
+    if not results:
+        raise ValueError("advisor unavailable or returned invalid advice")
+    return results[0]
+
+
+def _request(cfg, evidence):
     u = urlsplit(cfg["endpoint"])
     headers = {"Content-Type": "application/json"}
     if cfg["token"]:

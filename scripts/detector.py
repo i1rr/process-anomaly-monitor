@@ -142,6 +142,9 @@ def reasons_for(p, key, parent, profile, sustained, platform, ancestor=None):
                 and p.get("privilege") and (p.get("account") or p.get("euid") is not None)
                 and relationship(p, parent, ancestor) not in profile["contexts"]):
             reasons.append("new_context")
+        if (not reasons and parent and not profile.get("contexts")
+                and sum(len(profile.get(k, ())) > 1 for k in ("parents", "uids", "accounts", "file_ids")) >= 2):
+            reasons.append("unverified_context")
 
     name = key.rsplit("/", 1)[-1] if p["path"] else p["name"].casefold()
     if name in SHELLS and parent and (profile is None or {"new_parent", "new_context"}.intersection(reasons)):
