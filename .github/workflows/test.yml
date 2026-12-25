@@ -49,6 +49,11 @@ jobs:
           check-latest: true
       - shell: pwsh
         run: ./.github/setup-cmake.ps1
+      - name: Refresh supported Ubuntu build and runtime packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get install --only-upgrade -y gcc-15 g++-15 clang-22 openssh-client libssl3t64 openssl
       - name: Record toolchain versions
         run: |
           cmake --version
@@ -57,3 +62,9 @@ jobs:
       - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=${{ matrix.config }} -DCMAKE_REQUIRE_FIND_PACKAGE_Python3=ON -DMONITOR_STRICT=ON ${{ matrix.flags }}
       - run: cmake --build build --config ${{ matrix.config }} --parallel 2
       - run: ctest --test-dir build -C ${{ matrix.config }} --output-on-failure
+      - name: Test SSH and HTTPS on loopback with temporary keys
+        if: runner.os == 'Linux' && matrix.config == 'Release'
+        run: |
+          mkdir "$RUNNER_TEMP/ssh-fixture"
+          (cd "$RUNNER_TEMP/ssh-fixture" && apt-get download openssh-server && dpkg-deb -x openssh-server_*.deb .)
+          python tests/test_transport.py build/process-anomaly-monitor "$RUNNER_TEMP/ssh-fixture"
