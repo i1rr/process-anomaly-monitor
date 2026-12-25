@@ -47,6 +47,28 @@ def reference():
 
 
 class FrameProperties(unittest.TestCase):
+    def test_namespace_listeners_do_not_invent_a_process_owner(self):
+        base = new_baseline("test", "linux")
+        learner = Detector(base, learning=True)
+        endpoint = "tcp:[::]:443"
+        for i in range(4):
+            learner.process(dict(snapshot(i), tcp_listeners=[endpoint]))
+        validate_baseline(base, "test")
+        self.assertEqual(base["tcp_listeners"], [endpoint])
+        watch = Detector(base)
+        frame = dict(snapshot(4, peers=None, listeners=None),
+                     tcp_listeners=[endpoint, "tcp:0.0.0.0:81", "tcp:0.0.0.0:82"])
+        events = watch.process(frame)
+        self.assertEqual([e["listener"] for e in events], frame["tcp_listeners"][1:])
+        self.assertTrue(all("pid" not in e and "image" not in e for e in events))
+        self.assertEqual(base["tcp_listeners"], [endpoint])
+        self.assertIn("listener_table_unavailable", watch.process(snapshot(5))[0]["reasons"])
+        for bad in (None, [endpoint, endpoint], ["tcp:1.2.3.4:65536"], ["tcp:bad:80"], [endpoint] * 513):
+            with self.assertRaises(ValueError):
+                watch.process(dict(snapshot(6), tcp_listeners=bad))
+            with self.assertRaises(ValueError):
+                validate_baseline(dict(base, tcp_listeners=bad), "test")
+
     def test_rejected_metadata_cannot_advance_history_or_change_baseline(self):
         rng = random.Random(319)
         base = reference()
@@ -169,6 +191,17 @@ class ServiceFaults(unittest.TestCase):
         args = SimpleNamespace(events="windows" if feed else None, interval=5, state=self.root)
         with patch("runtime.EventSource", return_value=feed):
             return Service(args, reference(), "Fixture", supervisor, log, Delivery("fixture", {}))
+
+    def test_partial_coverage_is_visible_with_a_working_listener_table(self):
+        service = self.service(self.log)
+        service.accept(dict(snapshot(0, peers=None, listeners=None), tcp_listeners=["tcp:0.0.0.0:80"]))
+        state = get(self.log.db, "health")
+        self.assertEqual(state["tcp_listeners"], 1)
+        self.assertIn("Limited socket ownership", state["warnings"])
+        self.assertIn("Limited file identities", state["warnings"])
+        service.accept(snapshot(1, file_id="known"))
+        self.assertNotIn("Limited socket ownership", get(self.log.db, "health")["warnings"])
+        self.assertNotIn("Limited file identities", get(self.log.db, "health")["warnings"])
 
     def test_lost_permission_alert_retry_and_recovery(self):
         reader = Mock(spec=os_events.EventSource)

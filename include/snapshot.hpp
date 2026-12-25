@@ -37,6 +37,7 @@ struct Snapshot {
     std::vector<Process> processes;
     std::size_t skipped{};
     std::optional<std::string> boot_id;
+    Endpoints tcp_listeners;
     bool net_limited{};
     bool truncated{};
 

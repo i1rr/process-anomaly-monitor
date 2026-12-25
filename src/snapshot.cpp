@@ -140,6 +140,10 @@ void write_snapshot(std::ostream& out, const Snapshot& data, std::int64_t monoto
     row << "{\"version\":2,\"platform\":\"" << platform << "\",\"time_ms\":" << monotonic_ms
         << ",\"seq\":" << sequence << ",\"boot_id\":";
     optional_text(row, data.boot_id);
+    if (data.tcp_listeners) {
+        row << ",\"tcp_listeners\":";
+        endpoints(row, data.tcp_listeners);
+    }
     row << ",\"skipped\":" << data.skipped << ",\"net_limited\":" << (data.net_limited ? "true" : "false")
         << ",\"processes\":[";
     out << row.view();

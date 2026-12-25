@@ -104,6 +104,8 @@ def identity(event):
     # Count repeat observations across respawns without retaining long identity text.
     keys = ("event", "image", "parent", "account", "euid", "reasons", "reason", "source",
             "severity", "remote_id")
+    if "listener" in event:
+        keys += ("listener",)
     return hashlib.sha256(encode([event.get(k) for k in keys]).encode()).hexdigest()
 
 

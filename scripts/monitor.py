@@ -259,7 +259,7 @@ class Watch:
             self.last.popitem(last=False)
         count = 0
         for event in sorted(events, key=lambda e: e["severity"] != "high"):
-            identity = (event["event"], event.get("image"), event.get("parent"),
+            identity = (event["event"], event.get("image", event.get("listener")), event.get("parent"),
                         event.get("euid"), event.get("reasons"))
             key = hashlib.sha256(json.dumps(identity).encode()).digest()
             if key in self.last:

@@ -125,7 +125,7 @@ def render(db, limit=100, minimum="info", now=None):
         lines += ['<article><div class="line">',
                   f'<div><span class="tag {sev}">{sev}</span><b>{safe(title)}</b></div>',
                   f'<time>{stamp(row["last"])} · {row["hits"]} observations</time></div>',
-                  '<code><bdi>' + safe(e.get("image", e.get("reason", ""))) + '</bdi></code>',
+                  '<code><bdi>' + safe(e.get("image", e.get("listener", e.get("reason", "")))) + '</bdi></code>',
                   '<span class="muted">' + safe(check) + '</span>',
                   f'<details><summary>Evidence · #{row["id"]}</summary>',
                   f'<p>First observed {stamp(row["first"])} UTC</p>',

@@ -192,6 +192,12 @@ class Service:
             warnings.append("Recent event source gap")
         if frame.get("truncated"):
             warnings.append("Snapshot truncated")
+        visible_network = sum(p.get("peers") is not None for p in rows)
+        visible_files = sum(p.get("file_id") is not None for p in rows)
+        if visible_network * 2 < len(rows):
+            warnings.append("Limited socket ownership")
+        if visible_files * 2 < len(rows):
+            warnings.append("Limited file identities")
         if frame.get("net_limited"):
             warnings.append("Network coverage limited")
         if any(e["event"] in ("visibility_drop", "coverage_gap", "detection_overflow") for e in events):
@@ -202,8 +208,10 @@ class Service:
         if tick >= self.next_health or warnings != self.health.get("warnings"):
             self.health.update(time=now, visible=len(rows), skipped=frame["skipped"],
                                limited=sum(not p["path"] for p in rows),
-                               network_visible=sum(p.get("peers") is not None for p in rows),
-                               file_identity_visible=sum(p.get("file_id") is not None for p in rows),
+                               network_visible=visible_network, file_identity_visible=visible_files,
+                               handles_visible=sum(p.get("handles") is not None for p in rows),
+                               io_visible=sum(p.get("read_bytes") is not None for p in rows),
+                               tcp_listeners=len(frame["tcp_listeners"]) if "tcp_listeners" in frame else None,
                                progress=self.progress, warnings=warnings, running=True)
             update["health"] = self.health
             self.next_health = tick + 60

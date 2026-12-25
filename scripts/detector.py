@@ -3,6 +3,7 @@
 from collections import Counter, deque
 from dataclasses import dataclass, field
 from hashlib import blake2s
+from ipaddress import ip_address
 import math
 import random
 from statistics import median
@@ -27,7 +28,7 @@ COUNTERS = ("cpu_us", "read_bytes", "write_bytes")
 ENDPOINTS = ("listeners", "peers")
 EXTRA = {*GAUGES, *COUNTERS, "account", "file_id", *ENDPOINTS}
 HEADERS = {"time_ms", "processes", "platform", "skipped", "version", "seq", "boot_id",
-           "net_limited", "truncated"}
+           "net_limited", "truncated", "tcp_listeners"}
 MIB = 1024 * 1024
 # Metric -> reason prefix, minimum sustained increase, minimum six-step growth.
 LIMITS = {"cpu_percent": ("cpu", 15, None), "rss_bytes": ("memory", 64 * MIB, 16 * MIB),
@@ -50,12 +51,33 @@ def text(value, limit, *, empty=False):
     return True
 
 
+def valid_listeners(values):
+    if not isinstance(values, list) or len(values) > MAX_RELATIONS:
+        return False
+    for value in values:
+        if not text(value, 96) or not value.startswith("tcp:") or "%" in value:
+            return False
+        host, _, port = value[4:].rpartition(":")
+        if not port.isascii() or not port.isdigit() or not 1 <= int(port) <= 65535:
+            return False
+        try:
+            if host.startswith("[") and host.endswith("]"):
+                if ip_address(host[1:-1]).version != 6:
+                    return False
+            elif ip_address(host).version != 4:
+                return False
+        except ValueError:
+            return False
+    return len(set(values)) == len(values)
+
+
 def validate(frame):
     if (not isinstance(frame, dict) or not frame.keys() <= HEADERS
             or not counter(frame.get("version")) or frame["version"] not in (1, 2)
             or frame.get("platform") not in ("linux", "windows")
             or not counter(frame.get("time_ms")) or not counter(frame.get("skipped"))
             or ("seq" in frame and not counter(frame["seq"]))
+            or ("tcp_listeners" in frame and not valid_listeners(frame["tcp_listeners"]))
             or (frame.get("boot_id") is not None and not text(frame["boot_id"], 64))
             or any(type(frame.get(k, False)) is not bool for k in ("net_limited", "truncated"))
             or not isinstance(frame.get("processes"), list)
@@ -148,6 +170,7 @@ def validate_baseline(base, source):
             or not counter(base.get("samples")) or base["samples"] < 4
             or not counter(base.get("min_resolved")) or not base["min_resolved"]
             or not counter(base.get("timing_days", 0))
+            or ("tcp_listeners" in base and not valid_listeners(base["tcp_listeners"]))
             or ("resolved_reference" in base and not valid_summary(base["resolved_reference"]))
             or not isinstance(base.get("profiles"), dict) or not 1 <= len(base["profiles"]) <= MAX_PROFILES):
         raise ValueError("invalid baseline or different source")
@@ -356,6 +379,12 @@ class Findings:
                          baseline_peak=evidence["cpu_percent"]["reference"])
         group.append(event)
 
+    def listener(self, address):
+        # This came from the namespace table. No process attribution is implied.
+        self.groups["suspicious"].append({"event": "anomaly", "severity": "suspicious",
+                                          "reasons": ["new_namespace_listener"],
+                                          "source": "network_namespace", "listener": address})
+
     def finish(self):
         result = []
         for severity, group in self.groups.items():
@@ -556,10 +585,23 @@ class Detector:
                       for pid, p in processes.items() if p["start"] is not None}
         starts = Counter(images[pid] for pid, ident in identities.items() if ident not in self.previous)
         batches = self._starts(now, counts, starts, gaps)
+        findings = Findings()
+        listeners = frame.get("tcp_listeners")
+        if listeners is None:
+            if "tcp_listeners" in self.base:
+                gaps.append("listener_table_unavailable")
+        elif self.learning and not frame.get("net_limited"):
+            accepted = self.base.setdefault("tcp_listeners", [])
+            combined = set(accepted).union(listeners)
+            if len(combined) > MAX_RELATIONS:
+                raise ValueError("listener training capacity exceeded")
+            self.base["tcp_listeners"] = sorted(combined)
+        elif not self.learning and "tcp_listeners" in self.base:
+            for address in sorted(set(listeners).difference(self.base["tcp_listeners"])):
+                findings.listener(address)
         events = self._coverage(sum(bool(p["path"]) for p in processes.values()), counts, gaps)
         current = {}
         profiles = self.base["profiles"]
-        findings = Findings()
         for pid, p in processes.items():
             key = images[pid]
             parent = parent_image(p, processes, platform, images)

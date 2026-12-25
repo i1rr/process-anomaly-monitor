@@ -15,6 +15,7 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <memory>
+#include <set>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <unordered_map>
@@ -215,6 +216,7 @@ struct CloseDirectory {
 
 struct Network {
     std::unordered_map<std::uint64_t, Endpoint> sockets;
+    std::set<std::string> tcp_listeners;
     std::string current_ns;
     std::size_t remaining_rows{32768};
     std::size_t remaining_fds{65536};
@@ -252,7 +254,13 @@ struct Network {
             if (!inode || (!peer && state != (tcp ? "0A" : "07"))) continue;
             auto value = endpoint(peer ? remote : local, ipv6, tcp);
             if (value.empty()) limited = true;
-            else sockets.emplace(inode, Endpoint{peer, std::move(value)});
+            else {
+                if (tcp && !peer) {
+                    if (tcp_listeners.size() < 512) tcp_listeners.insert(value);
+                    else if (!tcp_listeners.contains(value)) limited = true;
+                }
+                sockets.emplace(inode, Endpoint{peer, std::move(value)});
+            }
         }
         if (!table.eof()) limited = true;
     }
@@ -333,6 +341,8 @@ Snapshot read_proc(const fs::path& root, std::uint64_t ticks_per_second) {
 #ifdef __linux__
     result.boot_id = read_boot(root);
     Network network(root);
+    if (network.available)
+        result.tcp_listeners.emplace(network.tcp_listeners.begin(), network.tcp_listeners.end());
     const auto local = root == "/proc" ? local_mounts() : Mounts{};
 #endif
     for (const auto& item : fs::directory_iterator(root)) {

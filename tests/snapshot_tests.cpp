@@ -123,12 +123,19 @@ void check_sockets(Fixture& proc) {
         std::ofstream(proc.root / "net" / protocol) << " sl local_address rem_address st ... inode\n";
     std::ofstream(proc.root / "net/tcp", std::ios::app)
         << " 0: 00000000:1F90 00000000:0000 0A 0:0 0:0 0 10 0 123\n"
-        << " 1: 00000000:1234 00000000:01BB 01 0:0 0:0 0 10 0 456\n";
+        << " 1: 00000000:1234 00000000:01BB 01 0:0 0:0 0 10 0 456\n"
+        << " 2: 00000000:0050 00000000:0000 0A 0:0 0:0 0 20 0 777\n";
     std::ofstream(proc.root / "net/udp6", std::ios::app)
         << " 2: 00000000000000000000000000000000:0035 00000000000000000000000000000000:0000 07 "
         << "0:0 0:0 0 10 0 789\n";
     auto data = monitor::read_proc(proc.root, 100);
     require(data.processes.size() == 1 && !data.net_limited, "complete network tables");
+    require(data.tcp_listeners && data.tcp_listeners->size() == 2 &&
+            data.tcp_listeners->front() == "tcp:0.0.0.0:80", "namespace includes unattributed TCP listeners");
+    std::ostringstream frame;
+    monitor::write_snapshot(frame, data, 1);
+    require(frame.str().find("\"tcp_listeners\":[\"tcp:0.0.0.0:80\",\"tcp:0.0.0.0:8080\"]")
+            != std::string::npos, "namespace listener serialization");
     const auto& p = data.processes.front();
     require(p.handles == 5 && p.listeners && p.listeners->size() == 2, "descriptor count and sharing");
     require(std::find(p.listeners->begin(), p.listeners->end(), "tcp:0.0.0.0:8080") != p.listeners->end(),
