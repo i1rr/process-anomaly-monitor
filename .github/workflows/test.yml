@@ -10,6 +10,9 @@ on:
       - 'tests/**'
       - 'CMakeLists.txt'
       - '.github/workflows/test.yml'
+      - '.github/setup-cmake.ps1'
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -20,13 +23,37 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2025]
+        include:
+          - os: ubuntu-26.04
+            config: Release
+          - os: windows-2025-vs2026
+            config: Release
+          - os: ubuntu-26.04
+            config: RelWithDebInfo
+            flags: -DMONITOR_SANITIZERS=ON -DCMAKE_CXX_COMPILER=clang++-22
+    name: ${{ matrix.os }} / ${{ matrix.config }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
+    env:
+      ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+      PYTHONWARNINGS: error::ResourceWarning
+      PYTHONDEVMODE: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_REQUIRE_FIND_PACKAGE_Python3=ON
-      - run: cmake --build build --config Release --parallel 2
-      - run: ctest --test-dir build -C Release --output-on-failure
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.15'
+          check-latest: true
+      - shell: pwsh
+        run: ./.github/setup-cmake.ps1
+      - name: Record toolchain versions
+        run: |
+          cmake --version
+          python -c "import sys, ssl; print(sys.version, ssl.OPENSSL_VERSION); assert sys.version_info >= (3,15,3)"
+          ssh -V
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=${{ matrix.config }} -DCMAKE_REQUIRE_FIND_PACKAGE_Python3=ON -DMONITOR_STRICT=ON ${{ matrix.flags }}
+      - run: cmake --build build --config ${{ matrix.config }} --parallel 2
+      - run: ctest --test-dir build -C ${{ matrix.config }} --output-on-failure

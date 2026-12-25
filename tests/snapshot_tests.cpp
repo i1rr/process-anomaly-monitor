@@ -5,12 +5,50 @@
 #include <iostream>
 #include <sstream>
 #include <stdexcept>
+#ifdef _WIN32
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
 
 namespace fs = std::filesystem;
 
 namespace {
 void require(bool condition, const char* what) {
     if (!condition) throw std::runtime_error(what);
+}
+
+std::size_t resource_count() {
+#ifdef _WIN32
+    DWORD handles = 0;
+    require(GetProcessHandleCount(GetCurrentProcess(), &handles) != 0, "GetProcessHandleCount");
+    return handles;
+#else
+    std::size_t count = 0;
+    for ([[maybe_unused]] const auto& entry : fs::directory_iterator("/proc/self/fd")) ++count;
+    return count;
+#endif
+}
+
+void check_resources() {
+    require(!monitor::collect().processes.empty(), "collector warmup");
+    const auto before = resource_count();
+    const auto start = std::chrono::steady_clock::now();
+    std::size_t rows = 0;
+    for (int i = 0; i < 100; ++i) {
+        const auto data = monitor::collect();
+        require(!data.processes.empty(), "live process scan");
+        rows += data.processes.size();
+        std::ostringstream line;
+        monitor::write_snapshot(line, data, i);
+        require(line.good(), "serialize live snapshot");
+    }
+    const auto after = resource_count();
+    const auto elapsed = std::chrono::steady_clock::now() - start;
+    std::cout << "100 scans, " << rows << " process rows, "
+              << std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count()
+              << " ms, handles or descriptors " << before << " -> " << after << '\n';
+    require(after <= before + 2, "handle or descriptor count grew across 100 scans");
 }
 
 struct Fixture {
@@ -59,6 +97,7 @@ int main() try {
     require(line.find('\n') == std::string::npos, "frame injection");
     require(line.find("a\\\"b\\\\c\\u000a\\ufffdé") != std::string::npos, "path escaping");
     require(line.find("\"euid\":null") != std::string::npos, "missing counter");
+    check_resources();
     return 0;
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';
