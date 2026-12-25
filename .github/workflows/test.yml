@@ -62,9 +62,34 @@ jobs:
       - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=${{ matrix.config }} -DCMAKE_REQUIRE_FIND_PACKAGE_Python3=ON -DMONITOR_STRICT=ON ${{ matrix.flags }}
       - run: cmake --build build --config ${{ matrix.config }} --parallel 2
       - run: ctest --test-dir build -C ${{ matrix.config }} --output-on-failure
+      - name: Report handle and descriptor counts over 100 full scans
+        run: ctest --test-dir build -C ${{ matrix.config }} -R "^snapshots$" --verbose
       - name: Test SSH and HTTPS on loopback with temporary keys
         if: runner.os == 'Linux' && matrix.config == 'Release'
         run: |
           mkdir "$RUNNER_TEMP/ssh-fixture"
           (cd "$RUNNER_TEMP/ssh-fixture" && apt-get download openssh-server && dpkg-deb -x openssh-server_*.deb .)
           python tests/test_transport.py build/process-anomaly-monitor "$RUNNER_TEMP/ssh-fixture"
+
+  gcc:
+    name: GCC 16.2 / native checks
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - shell: pwsh
+        run: ./.github/setup-cmake.ps1
+      - name: Build with upstream GCC in an isolated container
+        run: |
+          cmake_root="$(dirname "$(dirname "$(command -v cmake)")")"
+          docker run --rm --network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges \
+            --tmpfs /tmp:exec,nosuid,mode=1777,size=512m --user 65534:65534 \
+            -v "$PWD:/src:ro" -v "$cmake_root:/cmake:ro" \
+            gcc:16.2.0@sha256:e2338072078aed0635b9e06de17d9fe2692adbd6d86515523e9f7cb635dc2e34 \
+            sh -ec '
+              /cmake/bin/cmake -S /src -B /tmp/build -DCMAKE_BUILD_TYPE=Release -DMONITOR_STRICT=ON -DCMAKE_DISABLE_FIND_PACKAGE_Python3=ON
+              /cmake/bin/cmake --build /tmp/build --parallel 2
+              /cmake/bin/ctest --test-dir /tmp/build --output-on-failure
+            '
