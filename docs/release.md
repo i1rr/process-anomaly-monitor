@@ -1,5 +1,7 @@
 # Building and verifying release packages
 
+Windows packaging compiles the personal review client with the x64 .NET Framework C# compiler. The release contains the desktop executable under `packaging/windows`. Run `tests/test_windows_user.py` against the extracted archive to check the private sign-in launcher, hidden client, search, detail selection and clean shutdown before deployment.
+
 Use a trusted checkout of the exact commit recorded with the artifact. The [build workflow](https://github.com/i1rr/process-anomaly-monitor/actions/workflows/test.yml) publishes archives for 30 days on qualifying main builds. Select a completed, successful run by commit and platform. Retain the artifact and the expected checksums in a trusted place. A download from a failed or untrusted workflow is unsuitable for installation.
 
 ## Build inputs

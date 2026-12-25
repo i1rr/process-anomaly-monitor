@@ -1,6 +1,6 @@
 # Monitoring at Windows sign-in
 
-The optional sign-in launcher runs under a standard interactive account. The report reader and [Process Review](review.md) window support this account and an optional Linux system agent. The matching helpers are included under packaging/windows in the RC4 archive.
+The optional sign-in launcher runs under a standard interactive account. The report reader and [Process Review](review.md) window support this account and an optional Linux system agent. Matching helpers are included under packaging/windows in the archive. Use one package version for the runtime and helpers.
 
 Use this setup for a PC where monitoring should follow your login. It cannot collect while the computer sleeps, is off or you are signed out. Other accounts and protected processes may hide fields. The account can change its own code and history. For startup before login and stronger separation use the [Windows service](windows.md). Avoid installing two monitors for the same workload.
 
@@ -25,7 +25,7 @@ New-Item -ItemType Directory -Path "$base\state","$base\reports"
 $archive = Read-Host 'Path to the verified Windows ZIP'
 Expand-Archive -LiteralPath $archive -DestinationPath "$base\runtime"
 & "$base\runtime\install.ps1" -Action Validate
-foreach ($helper in 'user_monitor.py','review_hosts.py','review_window.py','ProcessReview.ps1') {
+foreach ($helper in 'user_monitor.py','review_hosts.py','review_window.py') {
     Copy-Item -LiteralPath "$base\runtime\packaging\windows\$helper" -Destination $base
 }
 Set-Content -LiteralPath "$base\review.json" -Value '{}' -Encoding utf8NoBOM
@@ -48,14 +48,13 @@ To opt into manual remote decisions, add a second field named `decision_host` wi
 /usr/bin/sudo -n -u process-monitor /usr/local/bin/process-monitor decision
 ~~~
 
-After verifying the helper files, create a **Process Review** shortcut in the current user's Start menu. The window uses Windows PowerShell with the existing script execution policy.
+After verifying the helper files, create a **Process Review** shortcut in the current user's Start menu. The compiled C# window uses Windows Forms and .NET Framework 4.8. Local and remote activity load independently. The private Python worker still handles evidence and manual decisions.
 
 ~~~powershell
 $link = (New-Object -ComObject WScript.Shell).CreateShortcut(
     (Join-Path ([Environment]::GetFolderPath('Programs')) 'Process Review.lnk'))
-$link.TargetPath = $pythonw
+$link.TargetPath = "$base\runtime\packaging\windows\ProcessReview.exe"
 $link.WorkingDirectory = $base
-$link.Arguments = '-I -B "' + $base + '\review_hosts.py" --inbox'
 $link.Save()
 ~~~
 
@@ -75,7 +74,7 @@ To pause, create an empty `state\pause` file and wait for the task to stop. Remo
 
 ## Combined report and daily checks
 
-In **Process Review**, search for a host, program, parent program, signal or incident number. The Alike column counts similar items within the loaded history. Choose **Show related** to narrow the list. Review each item individually because accounts, executable identities and network evidence can differ even within a group.
+In **Process Review**, search for a host, program, parent program, signal or incident number. Count shows occurrences grouped under the latest matching finding. Clear **Group repeats** or search to see individual rows. Choose **Show related** for a broader comparison across different accounts, files and destinations. Each decision targets one ID on one machine.
 
 The Windows agent updates `state\report.html` on its own. The reader generates `reports\index.html` and `reports\summary.json` on demand. The summary contains program basenames, reasons and counts. Treat both files as private. Report times use the PC's local time. A host that cannot be reached gets an unavailable card. One unreachable host does not block the other report. The reader returns 0 for a completed refresh, 3 for partial availability and 1 for an unhandled failure. Inspect health flags even after a successful refresh.
 

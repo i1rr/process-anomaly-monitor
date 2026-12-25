@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.0-rc.6 · December 2026
+
+- Replaced the PowerShell review window with a compiled C# client. Each host loads independently. The inbox renders visible rows, groups repeated contexts and requests evidence on selection. Decisions remain per incident.
+- Added a read-only seven-day trends command with aggregate counts, health and retention indicators.
+- Added public source checks for private files, accidental identifiers and secrets in Git history.
+
 ## 1.0.0-rc.5 · December 2026
 
 - Prioritize the last day's high and suspicious incidents before limiting report or inbox size. Show full-day journal totals when the combined report reaches its display limit. Keep independent observer exports in cursor order.
