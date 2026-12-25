@@ -9,6 +9,7 @@ import unicodedata
 
 from detector import SHELLS, image, endpoint_sets, parent_image
 from ledger import DAY, connect, decode, encode, get, put
+import attribution
 import provenance
 
 TRIAL = 7 * DAY
@@ -112,6 +113,7 @@ def bind(events, frame, policy, session, complete):
     """Bind exact evidence before batching. Never use display labels to identify a rule."""
     rows = {p["pid"]: p for p in frame["processes"]}
     platform = frame["platform"]
+    launches = attribution.launches(events, frame, rows)
     for e in events:
         if e["event"] != "anomaly" or "pid" not in e:
             continue
@@ -135,6 +137,8 @@ def bind(events, frame, policy, session, complete):
         run = digest([frame.get("boot_id"), p["pid"], p["start"]])
         scope = digest([policy, key, ancestor, p.get("account"), p["euid"], context, e["reasons"]])
         e.update(context=context, scope=scope, run=run, parent_start=(parent or {}).get("start"))
+        if p["pid"] in launches:
+            e["launch"] = launches[p["pid"]]
         if len(key) <= 512 and len(ancestor) <= 512:
             e["role"] = role(policy, key, ancestor, p, parent)
         if "sustained_cpu" in e["reasons"]:
@@ -239,6 +243,10 @@ def evaluate(db, row, now, state, revision, cache, issued=None):
     if "catalog" not in cache:
         cache["catalog"] = provenance.catalog(db, now)
     info["files"] = provenance.evidence(cache["catalog"], event)
+    if event.get("launch"):
+        info["commands"] = [provenance.evidence(cache["catalog"], {
+            "image": child["image"], "context": {"file_id": child["file_id"]}})["image"]
+            for child in event["launch"]["commands"]]
     if scope not in cache:
         cache[scope] = (policy_for(db, scope), pattern(db, scope, now))
     policy, learned = cache[scope]

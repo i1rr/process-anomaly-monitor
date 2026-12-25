@@ -55,7 +55,7 @@ function Assert-PlainTree([string]$Path) {
 function Test-Package([string]$Root) {
     Assert-LocalPath $Root
     foreach ($leaf in 'SHA256SUMS', 'VERSION', 'monitor-service.exe', 'process-anomaly-monitor.exe', 'python\python.exe',
-                       'scripts\agent.py', 'scripts\detector.py', 'scripts\monitor.py', 'scripts\ledger.py',
+                       'scripts\agent.py', 'scripts\attribution.py', 'scripts\detector.py', 'scripts\monitor.py', 'scripts\ledger.py',
                        'scripts\runtime.py', 'scripts\routes.py', 'scripts\reports.py', 'scripts\os_events.py',
                        'scripts\notify.py', 'scripts\witness.py', 'scripts\reviews.py',
                        'scripts\inbox.py', 'scripts\advisor.py', 'scripts\qualification.py', 'scripts\provenance.py') {

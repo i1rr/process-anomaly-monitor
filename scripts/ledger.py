@@ -11,6 +11,7 @@ import tempfile
 import time
 
 from monitor import private_file, unique_fields
+from attribution import same_launch, shell_only
 
 MAX_ROWS = 32768
 MAX_PENDING = 8192  # Independent quota for each destination.
@@ -217,14 +218,36 @@ def entries(db, limit=100, minimum="info", after=None, *, priority_since=None):
     placeholders = ",".join("?" for _ in levels)
     condition, order = ("id>?", "id ASC") if after is not None else ("id>?", "last DESC,id DESC")
     params = [*levels, after or 0]
-    if priority_since is not None and after is None:
+    if priority_since is not None and after is None and get(db, "reviews_enabled"):
         # Apply the capacity limit only after reserving space for the day's
         # urgent records. Cursor exports always remain in journal order.
-        order = ("CASE WHEN last < ? THEN 3 WHEN severity='high' THEN 0 "
-                 "WHEN severity='suspicious' THEN 1 ELSE 2 END, last DESC,id DESC")
-        params.append(priority_since)
-    sql = (f"SELECT * FROM incident WHERE severity IN ({placeholders}) AND {condition} "
-           f"ORDER BY {order} LIMIT ?")
+        # Give each shell context one turn before filling the page with its
+        # repeats. Never demote a combined signal, a feed record or a health
+        # event. Scan narrow keys only, then fetch the selected bodies.
+        sql = f"""WITH priorities AS (
+            SELECT i.id,i.last,i.severity,
+                   CASE WHEN i.kind='anomaly' AND i.severity='high' AND
+                       (instr(i.body,?) OR instr(i.body,?)) THEN o.scope END AS shell
+            FROM incident i LEFT JOIN observation o ON i.id=o.incident
+            WHERE i.severity IN ({placeholders}) AND i.id>?
+        ), ranked AS (
+            SELECT id,last,severity,shell,
+                   row_number() OVER (PARTITION BY shell ORDER BY last DESC,id DESC) AS pos
+            FROM priorities
+        ), page AS (
+            SELECT id, CASE WHEN last < ? THEN 4 WHEN shell IS NOT NULL AND pos>1 THEN 1
+                         WHEN severity='high' THEN 0 WHEN severity='suspicious' THEN 2 ELSE 3 END AS rank
+            FROM ranked ORDER BY rank,last DESC,id DESC LIMIT ?
+        ) SELECT i.* FROM page JOIN incident i ON i.id=page.id ORDER BY page.rank,i.last DESC,i.id DESC"""
+        params = ['"reasons":' + encode([reason, "unexpected_shell"])
+                  for reason in ("new_image", "new_parent")] + params + [priority_since]
+    else:
+        if priority_since is not None and after is None:
+            order = ("CASE WHEN last < ? THEN 3 WHEN severity='high' THEN 0 "
+                     "WHEN severity='suspicious' THEN 1 ELSE 2 END, last DESC,id DESC")
+            params.append(priority_since)
+        sql = (f"SELECT * FROM incident WHERE severity IN ({placeholders}) AND {condition} "
+               f"ORDER BY {order} LIMIT ?")
     for row in db.execute(sql, (*params, limit)):
         yield {"id": row["id"], "first": row["first"], "last": row["last"], "hits": row["hits"],
                "severity": row["severity"], "event": row["kind"], "evidence": decode(row["body"])}
@@ -239,6 +262,7 @@ class Ledger:
             with self.db:
                 put(self.db, "reviews_enabled", True)
         self.channels = tuple(channels)
+        self.first_sample = True
         self.cleanup_due = 0
         if not get(self.db, "stream"):
             with self.db:
@@ -260,17 +284,20 @@ class Ledger:
                 seen = event.get("observed_at", now)
                 last = db.execute("SELECT id,last FROM incident WHERE fingerprint=? ORDER BY id DESC LIMIT 1",
                                   (key,)).fetchone()
-                # Do not reopen an unchanged, undecided routine process solely
-                # because the agent restarted. Never bridge a change or decision.
-                if (not last and event.get("eligible") == "remember" and event.get("run")
-                        and event.get("severity") == "review"):
+                # Only the opening snapshot can resume an identical, undecided
+                # shell lifetime. A later return to the same scope must reopen.
+                resume = (self.first_sample and "health" in (changes or {}) and shell_only(event))
+                routine = event.get("eligible") == "remember" and event.get("severity") == "review"
+                if not last and event.get("run") and (resume or routine):
                     prior = db.execute("""SELECT i.id,i.last,i.body FROM observation o
                         JOIN incident i ON i.id=o.incident WHERE o.run=?
                         ORDER BY i.id DESC LIMIT 1""", (event["run"],)).fetchone()
                     if prior and 0 <= seen - prior["last"] < COOLDOWN and not db.execute(
                             "SELECT 1 FROM decision WHERE incident=?", (prior["id"],)).fetchone():
                         other = decode(prior["body"])
-                        if (other.get("eligible") == "remember" and other.get("scope") == event.get("scope")
+                        if resume and same_launch(other, event):
+                            last = prior
+                        elif (routine and other.get("eligible") == "remember" and other.get("scope") == event.get("scope")
                                 and other.get("parent_start") == event.get("parent_start")
                                 and other.get("severity") == "review" and not other.get("details_truncated")):
                             last = prior
@@ -324,6 +351,8 @@ class Ledger:
                                    "(SELECT id FROM incident ORDER BY last,id LIMIT ?)", (excess,))
                         put(db, "expired_by_size", get(db, "expired_by_size", 0) + excess)
                         db.execute("DELETE FROM observation WHERE incident NOT IN (SELECT id FROM incident)")
+        if "health" in (changes or {}):
+            self.first_sample = False
         return total
 
     def next_delivery(self, channel, now):

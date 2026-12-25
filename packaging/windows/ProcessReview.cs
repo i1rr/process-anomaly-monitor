@@ -19,6 +19,7 @@ internal sealed class Finding
     public string status { get; set; }
     public string program { get; set; }
     public string parent { get; set; }
+    public string command { get; set; }
     public string signals { get; set; }
     public string when { get; set; }
     public string group { get; set; }
@@ -245,7 +246,7 @@ internal sealed class Review : Form
         machine.Width = 125;
         search.Width = 228;
         search.MaxLength = 96;
-        search.AccessibleName = "Search by program, parent, signal or ID";
+        search.AccessibleName = "Search by program, parent, direct command, signal or ID";
         grouped.Margin = new Padding(8, 6, 8, 0);
         related.Enabled = false;
         var find = TextLabel("Search", 10, Ink);
@@ -267,7 +268,7 @@ internal sealed class Review : Form
         list.VirtualMode = true;
         list.AccessibleName = "Findings";
         list.Columns.Add("Priority", 92);
-        list.Columns.Add("Program", 146);
+        list.Columns.Add("Program / direct command", 146);
         list.Columns.Add("Host", 78);
         list.Columns.Add("ID", 64);
         list.Columns.Add("Count", 58);
@@ -276,7 +277,8 @@ internal sealed class Review : Form
         list.RetrieveVirtualItem += (s,e) => {
             if (e.ItemIndex >= rows.Count) { e.Item = new ListViewItem(""); return; }
             var r = rows[e.ItemIndex];
-            e.Item = new ListViewItem(new[] { r.level, r.program, r.host, "#" + r.number, r.Count.ToString(),
+            var description = String.IsNullOrEmpty(r.command) ? r.program : r.program + " → " + r.command;
+            e.Item = new ListViewItem(new[] { r.level, description, r.host, "#" + r.number, r.Count.ToString(),
                 r.score, r.when.Substring(5,11) });
             e.Item.ForeColor = r.Rank == 0 ? Color.Firebrick : r.Rank == 1 ? Color.SaddleBrown : Ink;
             e.Item.BackColor = e.ItemIndex % 2 == 0 ? Color.White : Color.FromArgb(247,250,251);
@@ -426,7 +428,7 @@ internal sealed class Review : Form
         related.Enabled = family != null || r.related > 1;
         if (family == null) related.Text = r.related > 1 ? "Show related (" + r.related + ")" : "Show related";
         title.Text = r.program + "   /   " + r.host + " #" + r.number;
-        summary.Text = (r.Count > 1 ? "Latest of " + r.Count + " occurrences. " : "") + r.signals;
+        summary.Text = (r.Count > 1 ? "Latest of " + r.Count + ". Decision covers only #" + r.number + ". " : "") + r.signals;
         if (r.separate > 0) summary.Text = r.separate + " distinct runs. This decision covers only #" + r.number + ".";
         if (r.repeats > 0) {
             summary.Text = (r.actions.Contains("batch") ? "Review " + r.repeats + " matches. " :
@@ -455,7 +457,7 @@ internal sealed class Review : Form
         } else {
             pages[host] = result;
             foreach (var r in result.items) {
-                r.Search = String.Join(" ", r.host, "#" + r.number, r.program, r.parent, r.signals, r.level, r.status);
+                r.Search = String.Join(" ", r.host, "#" + r.number, r.program, r.parent, r.command, r.signals, r.level, r.status);
             }
             health[host].Text = String.Join(" ", result.messages);
         }

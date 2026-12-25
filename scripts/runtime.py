@@ -258,11 +258,26 @@ class Service:
                 if previous and "cpu_band" in event and previous[0][0] == event["scope"]:
                     event["cpu_band"] = max(event["cpu_band"], previous[0][1])
                 mark = (event["scope"], event.get("cpu_band"), event.get("parent_start"))
-                episode = previous[1] if previous and previous[0] == mark else secrets.token_hex(8)
+                continuing = previous and previous[0] == mark
+                if continuing and event.get("launch") != previous[2]:
+                    # A command ending is not another launch. Retain the
+                    # opening sample until a new child or uncertainty appears.
+                    launch = event.get("launch")
+                    if (launch and previous[2] and not launch["unresolved"]
+                            and launch["launcher_pid"] == previous[2]["launcher_pid"]
+                            and all(p in previous[2]["commands"] for p in launch["commands"])):
+                        event["launch"] = previous[2]
+                    else:
+                        continuing = False
+                episode = previous[1] if continuing else secrets.token_hex(8)
                 event["episode"] = episode
                 if event.get("eligible") == "session":
                     event["scope"] = digest([event["scope"], episode])
-                current[run] = (mark, episode)
+                current[run] = (mark, episode, event.get("launch"))
+                if event.get("launch"):
+                    launch = event["launch"]
+                    event["scope"] = digest([event["scope"], "command-v1", launch["unresolved"],
+                                             [[p["image"], p["file_id"]] for p in launch["commands"]]])
         self.episodes = current
         revision = get(self.log.db, "review_revision", 0)
         ready = complete and bool(self.detector.base["samples"])

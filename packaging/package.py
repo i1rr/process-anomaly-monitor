@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PYTHON = "3.15.3"
 RUNTIME = f"python-{PYTHON}-embed-amd64.zip"
 RUNTIME_HASH = "7a81e95e5d28752c0a22b3eb6511738ce22749c78d58785bcd41678477b1be50"
-SCRIPTS = ("agent", "detector", "ledger", "monitor", "notify", "os_events", "reports", "routes",
+SCRIPTS = ("agent", "attribution", "detector", "ledger", "monitor", "notify", "os_events", "reports", "routes",
            "runtime", "witness", "reviews", "inbox", "advisor", "qualification", "provenance")
 NATIVE = "process-anomaly-monitor"
 

@@ -5,6 +5,7 @@ import json
 import time
 import unicodedata
 
+from attribution import command_label, display_group
 from ledger import atomic_write, entries, get
 from qualification import field_summary
 from reviews import ACTIONS, annotate, intact
@@ -98,7 +99,9 @@ def describe(row):
         key = "load"
     else:
         key = "process"
-    return label[:1].upper() + label[1:], CHECKS[key]
+    observed = command_label(e)
+    return label[:1].upper() + label[1:], (
+        "Direct commands at first observation  " + observed + ". " if observed else "") + CHECKS[key]
 
 
 STYLE = """
@@ -169,27 +172,42 @@ def render(db, limit=100, minimum="info", now=None):
     lines.append('<h2>Recent incidents</h2>')
     count = 0
     recent = entries(db, limit, minimum, priority_since=s["report_time"] - 86400)
+    groups = {}
     for row in annotate(db, list(recent), s["report_time"]):
-        count += 1
-        e = row["evidence"]
-        title, check = describe(row)
-        sev = safe(row["severity"])
-        lines += ['<article><div class="line">',
-                  f'<div><span class="tag {sev}">{sev}</span><b>{safe(title)}</b></div>',
-                  f'<time>{stamp(row["last"])} · {row["hits"]} observations</time></div>',
-                  '<code><bdi>' + safe(e.get("image", e.get("listener", e.get("reason", "")))) + '</bdi></code>',
-                  '<b>' + safe(row.get("review", {}).get("status", "unreviewed")).title() + '</b> · ',
-                  '<span class="muted">' + safe(check) + '</span>',
-                  f'<details><summary>Evidence · #{row["id"]}</summary>',
-                  f'<p>First observed {stamp(row["first"])} UTC</p>',
-                  '<pre>' + safe(json.dumps(row.get("review", {}).get("files", {}), indent=2)) + '</pre>',
-                  '<pre>' + safe(json.dumps(e, indent=2, sort_keys=True)) + '</pre></details></article>']
+        group = display_group(row["evidence"], row.get("review", {}).get("status"))
+        groups.setdefault(group or row["id"], []).append(row)
+    for group in groups.values():
+        if len(group) > 1:
+            e = group[0]["evidence"]
+            lines.append(f'<details><summary><b class="high">High · {len(group)} individual alerts</b> · '
+                         f'{safe(e.get("parent"))} → {safe(e.get("image"))} → {safe(command_label(e))}</summary>')
+        for row in group:
+            lines.extend(incident_html(row))
+        if len(group) > 1:
+            lines.append('</details>')
+        count += len(group)
     if not count:
         lines.append('<article>No incidents match this filter.</article>')
     lines.append(f'<footer>Showing up to {limit} incidents, recent high and suspicious first · UTC · Local snapshot at generation time. '
                  'Reload the file for updates. Limited visibility can hide activity. '
                  'Treat this report as private.</footer></main></body></html>')
     return "".join(lines).encode("utf-8")
+
+
+def incident_html(row):
+    e = row["evidence"]
+    title, check = describe(row)
+    sev = safe(row["severity"])
+    return ['<article><div class="line">',
+              f'<div><span class="tag {sev}">{sev}</span><b>{safe(title)}</b></div>',
+              f'<time>{stamp(row["last"])} · {row["hits"]} observations</time></div>',
+              '<code><bdi>' + safe(e.get("image", e.get("listener", e.get("reason", "")))) + '</bdi></code>',
+              '<b>' + safe(row.get("review", {}).get("status", "unreviewed")).title() + '</b> · ',
+              '<span class="muted">' + safe(check) + '</span>',
+              f'<details><summary>Evidence · #{row["id"]}</summary>',
+              f'<p>First observed {stamp(row["first"])} UTC</p>',
+              '<pre>' + safe(json.dumps(row.get("review", {}).get("files", {}), indent=2)) + '</pre>',
+              '<pre>' + safe(json.dumps(e, indent=2, sort_keys=True)) + '</pre></details></article>']
 
 
 def publish(root, db, limit=100, minimum="info"):

@@ -96,6 +96,7 @@ def collect_field(alias, version, now):
 
 
 def summarize(report, now):
+    from attribution import display_group
     health, rows = report["health"], report["incidents"]
     if not isinstance(rows, list) or len(rows) > LIMIT or type(health["running"]) is not bool:
         raise ValueError("invalid report")
@@ -120,6 +121,7 @@ def summarize(report, now):
         elif not observed:
             warnings.append("At least 1,000 active incidents. Review the journal for the full window.")
     active, counts, flagged = [], Counter(), []
+    shell_groups = {}
     outstanding = Counter()
     suggested = reviewed = deferred = 0
     for row in rows:
@@ -150,7 +152,17 @@ def summarize(report, now):
             suggested += 1
         if (status in ("open", "investigate", "monitor")
                 and (row["severity"] in ("high", "suspicious") or status == "investigate")):
-            flagged.append(item)
+            group = display_group(evidence, status)
+            if group and group in shell_groups:
+                first = shell_groups[group]
+                first["occurrences"] += 1
+                first["first"] = min(first["first"], item["first"])
+            else:
+                flag = dict(item)
+                if group:
+                    flag["occurrences"] = 1
+                    shell_groups[group] = flag
+                flagged.append(flag)
         active.append((item, evidence))
     order = lambda item: (LEVELS.index(item["level"]), -item["last"])
     flagged.sort(key=order)
@@ -163,6 +175,7 @@ def summarize(report, now):
                    suggestions=suggested, reviewed=reviewed, deferred=deferred,
                    learning="active" if (health.get("review_ready") and health["running"]
                        and 0 <= age <= 120 and not any("integrity" in w for w in warnings)) else "limited",
+                   shell_repeats=sum(f["occurrences"]-1 for f in shell_groups.values()),
                    flags=flagged[:50],
                    more_flags=max(0, len(flagged) - 50))
     return summary, active
@@ -185,6 +198,7 @@ em{font-size:12px;font-style:normal;font-weight:650;text-transform:uppercase;mar
 
 
 def card(name, summary, rows):
+    from attribution import command_label, display_group
     if "error" in summary:
         return f'<article><h2>{name}</h2><p class="warn">Unavailable · {safe(summary["error"])}</p></article>'
     state = "Stopped" if not summary["running"] else "Needs review" if summary["warnings"] else "Running"
@@ -210,13 +224,30 @@ def card(name, summary, rows):
         out.append('<p class="warn">' + ' · '.join(map(safe, summary["warnings"])) + '</p>')
     if not rows:
         out.append('<p>No recent incidents in the available history.</p>')
+    groups = {}
     for item, evidence in rows:
+        key = display_group(evidence, item["status"]) or item["id"]
+        groups.setdefault(key, []).append((item, evidence))
+    for group in groups.values():
+        item, evidence = group[0]
         level = item["level"]
         title = item["program"] or evidence.get("listener") or "Monitor"
         reasons = ", ".join(r.replace("_", " ") for r in item["reasons"])
+        observed = command_label(evidence)
+        if observed:
+            title = (item["parent"] or "Unknown") + " → " + title + " → " + observed
+        if len(group) > 1:
+            reasons += f" · {len(group)} individual alerts"
         out.append(f'<details><summary><em class="{level}">{level}</em><b>{safe(title)}</b>'
                    f'<br>{safe(reasons)}<br><small>#{item["id"]} · {safe(item["status"])} · Last seen {stamp(item["last"])}</small>'
-                   f'</summary><pre>{safe_json(evidence)}</pre></details>')
+                   '</summary>')
+        for member, detail in group:
+            if len(group) > 1:
+                out.append(f'<details><summary>#{member["id"]} · {stamp(member["last"])}</summary>')
+            out.append(f'<pre>{safe_json(detail)}</pre>')
+            if len(group) > 1:
+                out.append('</details>')
+        out.append('</details>')
     out.append("</article>")
     return "".join(out)
 

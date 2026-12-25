@@ -18,11 +18,12 @@ from detector import new_baseline, validate_baseline
 from ledger import (RANK, atomic_write, connect, decode, encode, entries, private_dir,
                     read_private, single_writer)
 from monitor import MAX_BASELINE, command, learn, snapshots
+from attribution import command_label
 from reports import describe, inspect, render, stamp, trends
 from runtime import run
 from reviews import annotate, decide, history, repeat_rows
 
-VERSION = "1.0.0-rc.9"
+VERSION = "1.0.0-rc.10"
 PLATFORM = "windows" if os.name == "nt" else "linux"
 SOURCE = "local:" + socket.gethostname()
 
@@ -128,9 +129,11 @@ def read_report(args):
         print(encode(status))
         for row in data:
             title, _ = describe(row)
+            observed = command_label(row["evidence"])
             print("#" + str(row["id"]), stamp(row["last"]), row["severity"],
                   row.get("review", {}).get("status", ""), title, "x" + str(row["hits"]),
-                  json.dumps(row["evidence"].get("image", row["evidence"].get("listener", ""))))
+                  json.dumps(row["evidence"].get("image", row["evidence"].get("listener", ""))),
+                  "direct commands " + json.dumps(observed) if observed else "")
     return 0
 
 

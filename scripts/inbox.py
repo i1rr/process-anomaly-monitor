@@ -7,6 +7,7 @@ import sys
 import time
 
 import advisor
+from attribution import command_label
 from ledger import connect, decode, encode, entries
 from reports import describe, inspect, stamp
 from reviews import (BATCH_GROUPS, BATCH_SIZE, EMPTY_NETWORK, annotate, decide, history,
@@ -27,7 +28,7 @@ def guidance(row):
     reasons = row["evidence"].get("reasons", [])
     lines = [describe(row)[1]]
     if "unexpected_shell" in reasons:
-        lines.append(advisor.CHECKS["shell"])
+        lines = [advisor.CHECKS["shell"]]
     if "sustained_cpu" in reasons:
         lines.append("CPU is the minimum over three intervals. 100% represents one logical core.")
     if "new_peer" in reasons:
@@ -106,8 +107,10 @@ def presentation(host, row, writable, *, detail=False):
             or state not in (*OPEN, "expected", "remembered", "session", "deferred", "monitor")
             or not isinstance(actions, list) or not all(k in LABELS for k in actions)):
         raise ValueError("invalid review")
+    observed = command_label(event)
     if not detail:
         return dict(key=f"{host}/{number}", host=host, number=number, level=row["severity"], status=state,
+                    command=quoted(observed)[1:-1][:160],
                     program=label, signals=quoted(", ".join(reasons).replace("_", " "))[1:-1][:160],
                     actions=actions, proposal=bool({"remember", "session"}.intersection(actions)), repeats=count,
                     score=score, separate=separate, when=stamp(row["last"]))
@@ -120,6 +123,19 @@ def presentation(host, row, writable, *, detail=False):
              "Signals  " + quoted(reasons)]
     if row["event"] == "anomaly":
         lines[2:2] = ["", *checks]
+    if observed:
+        launch = event.get("launch", {})
+        chain = ["", "Shell launch at first observation",
+                 "Launcher   " + quoted(event.get("parent")),
+                 "Shell   " + quoted(event.get("image")),
+                 "Direct commands   " + quoted(observed)]
+        checks = review.get("commands", [])
+        for pos, child in enumerate(launch.get("commands", [])):
+            status = checks[pos]["status"] if pos < len(checks) else "No package check"
+            chain.append(f'PID {int(child["pid"])}   {quoted(child["image"])}   {quoted(status)}')
+        chain.append("Only visible child programs are shown. Builtins and brief commands can be missed.")
+        chain.append("Arguments are not collected. This decision covers only this incident.")
+        lines[2:2] = chain
     if separate:
         lines[0:0] = [f"{separate} distinct runs. A decision applies only to #{number}.", ""]
     if learned:
