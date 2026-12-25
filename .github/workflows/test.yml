@@ -73,7 +73,7 @@ jobs:
       - run: ctest --test-dir build -C ${{ matrix.config }} --output-on-failure
       - name: Report handle and descriptor counts over 100 full scans
         run: ctest --test-dir build -C ${{ matrix.config }} -R "^snapshots$" --verbose
-      - name: Test SSH and HTTPS on loopback with temporary keys
+      - name: Test SSH, HTTPS and SMTP over TLS on loopback with temporary keys
         if: matrix.os == 'ubuntu-26.04' && matrix.config == 'Release'
         run: |
           mkdir "$RUNNER_TEMP/ssh-fixture"

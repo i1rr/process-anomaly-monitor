@@ -1,11 +1,14 @@
-"""Linux CI only. Exercise real SSH and HTTPS on loopback, with disposable credentials."""
+"""Linux CI only. Exercise SSH, HTTPS and SMTP over TLS with disposable credentials."""
 
 from contextlib import closing
+from email import policy
+from email.parser import BytesParser
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
 from pathlib import Path
 import socket
+from socketserver import TCPServer, StreamRequestHandler
 import ssl
 import subprocess
 import sys
@@ -31,12 +34,74 @@ class TransportTests(unittest.TestCase):
         # OpenSSH checks ownership all the way up to the user's home directory.
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory(dir=Path.home())))
 
-    def test_authenticated_https_and_failed_trust(self):
+    def certificates(self):
         cert, key = self.root / "cert.pem", self.root / "key.pem"
         subprocess.run(["openssl", "req", "-new", "-x509", "-newkey", "ec",
                         "-pkeyopt", "ec_paramgen_curve:P-256", "-noenc", "-days", "1",
                         "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1",
                         "-keyout", key, "-out", cert], check=True)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(cert, key)
+        return context, ssl.create_default_context(cafile=str(cert))
+
+    def serve(self, server, context):
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        self.addCleanup(worker.join, 2)
+        self.addCleanup(server.shutdown)
+
+    def test_mail_delivery_to_private_tls_fixture(self):
+        received = []
+
+        class Inbox(StreamRequestHandler):
+            def handle(self):
+                self.request.settimeout(4)
+                self.wfile.write(b"220 localhost fixture\r\n")
+                for command, response in (
+                    (b"ehlo ", b"250-localhost\r\n250 AUTH PLAIN"),
+                    (b"auth plain ", b"235 Accepted"),
+                    (b"mail from:<monitor@example.org>", b"250 OK"),
+                    (b"rcpt to:<review@example.org>", b"250 OK"),
+                    (b"data", b"354 Continue"),
+                ):
+                    if not self.rfile.readline(512).lower().startswith(command):
+                        self.wfile.write(b"503 Bad sequence\r\n")
+                        return
+                    self.wfile.write(response + b"\r\n")
+                body = bytearray()
+                while len(body) < 8192:
+                    line = self.rfile.readline(1024)
+                    if line == b".\r\n":
+                        received.append(BytesParser(policy=policy.default).parsebytes(body))
+                        self.wfile.write(b"250 Saved\r\n")
+                        if self.rfile.readline(128).lower().startswith(b"quit"):
+                            self.wfile.write(b"221 Bye\r\n")
+                        return
+                    if not line:
+                        return
+                    body.extend(line)
+
+        context, trusted = self.certificates()
+        server = self.enterContext(TCPServer(("127.0.0.1", 0), Inbox))
+        self.serve(server, context)
+        options = dict(host="127.0.0.1", port=server.server_address[1], user="fixture",
+                       password="fixture-only", sender="monitor@example.org", recipient="review@example.org")
+        with closing(Ledger(self.root, ["email"])) as journal:
+            journal.record([{"event": "anomaly", "severity": "high", "image": "/private/canary"}], now=1)
+            batch = journal.next_delivery("email", 2)
+            with self.assertRaises(ssl.SSLError):
+                send("email", options, "fixture", batch)
+            self.assertFalse(received)
+            send("email", options, "fixture", batch, trusted)
+            self.assertEqual(len(received), 1)
+            self.assertEqual(received[0]["To"], options["recipient"])
+            self.assertIn("Anomaly × 1", received[0].get_content())
+            self.assertNotIn("canary", received[0].get_content())
+            journal.delivered("email", batch, True, 3)
+            self.assertFalse(journal.next_delivery("email", 100))
+
+    def test_authenticated_https_and_failed_trust(self):
         requests = []
 
         class Endpoint(BaseHTTPRequestHandler):
@@ -54,19 +119,13 @@ class TransportTests(unittest.TestCase):
                 self.end_headers()
 
         server = self.enterContext(HTTPServer(("127.0.0.1", 0), Endpoint))
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        context.load_cert_chain(cert, key)
-        server.socket = context.wrap_socket(server.socket, server_side=True)
-        worker = threading.Thread(target=server.serve_forever, daemon=True)
-        worker.start()
-        self.addCleanup(worker.join, 2)
-        self.addCleanup(server.shutdown)
+        context, trusted = self.certificates()
+        self.serve(server, context)
         origin = f"https://127.0.0.1:{server.server_port}"
         client = Ntfy(origin + "/alert", "test-token")
         with self.assertRaises(URLError):
             client.send({"monitor_offline": 1})
         self.assertEqual(requests, [])
-        trusted = ssl.create_default_context(cafile=str(cert))
         client.opener = build_opener(NoRedirect(), HTTPSHandler(context=trusted))
         client.send({"monitor_offline": 1})
         self.assertEqual(requests, [("/alert", "Bearer test-token", b"Process monitoring interrupted (1)")])

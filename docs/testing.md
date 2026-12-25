@@ -4,6 +4,10 @@ These are measurements from the 1.0.0-rc.1 development cycle. Results describe s
 
 ## Automated checks
 
+The [subsequent qualification build](https://github.com/i1rr/process-anomaly-monitor/actions/runs/51770134380) passed all five jobs. In particular, the [Ubuntu 24.04 service test](https://github.com/i1rr/process-anomaly-monitor/actions/runs/51770134380/job/160045258386) passed after using a private read-only runtime mount compatible with systemd 255. The job recorded 12/12 CTest entries, 3,900 process rows in 211 ms over 100 scans, 7 descriptors before and after, and 43/43 resolved images with the optional sampler. The service and socket tests verify capability limits, separate identities, a second learning stream, scope removal, rollback and uninstall.
+
+The local MSVC static analysis pass on the four Windows translation units produced no diagnostics in project code. It reported C6101 in two unused inline SDK functions in ws2tcpip.h (WSAGetIPUserMtu and WSAGetRecvIPEcn). The local Windows loopback tests passed against an implicit-TLS SMTP fixture and an HTTPS endpoint, including rejection of a certificate outside the configured trust store.
+
 The [hosted workflow](https://github.com/i1rr/process-anomaly-monitor/actions/workflows/test.yml) runs strict builds, native sampling, Python unit and integration suites, OS-specific service checks, loopback delivery and package smoke tests. The [failure catalogue](failure-modes.md) maps fixtures to recovery behavior. The Windows local strict Release run passed all 13 CTest entries. On the [intermediate build](https://github.com/i1rr/process-anomaly-monitor/actions/runs/51769376221) the following individual jobs passed. Ubuntu 24.04 exposed a separate service activation failure in that run.
 
 | Hosted job | CTest | Rows across 100 native scans | Elapsed | Initial → final handles or descriptors |
@@ -54,5 +58,5 @@ For service measurements include the entire service tree and optional sampler. S
 
 - The replay and scan counts cannot establish three days of elapsed production stability or a seven-day false-alarm rate. The 30-minute reference budget, start latency distribution, physical write and wire budgets still require field measurement.
 - A 10,000-record synthetic Linux Audit fixture checks parser behavior. Live provider recall under load, OS audit overhead, cross-namespace attribution and a labeled accuracy corpus remain unqualified.
-- HTTPS and SSH are tested on loopback. Mocked provider responses cannot establish external mailbox or Telegram delivery. No third-party account is required for local operation.
+- SMTP over TLS, HTTPS and SSH are tested on loopback. These checks cannot establish external mailbox or Telegram delivery. No third-party account is required for local operation.
 - Actual power loss, a reboot during upgrade, sleep and resume, physical disk exhaustion, a compromised administrator and prolonged independent-host failure were not exercised on operational machines. No destructive test is part of normal installation.
