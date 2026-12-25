@@ -2,7 +2,7 @@
 
 A read-only process monitor for Linux and Windows. Run it on one machine with **no account, cloud service or open network port**. It records changes locally, writes a private HTML report and optionally sends summaries. It never stops, suspends or quarantines monitored programs.
 
-**1.0.0-rc.1 is a release candidate.** Read the [test evidence and open checks](docs/testing.md) before relying on the monitor. This is a behavioral warning system. A quiet report cannot establish that a machine is clean.
+**1.0.0-rc.2 is a release candidate.** Read the [test evidence and open checks](docs/testing.md) before relying on the monitor. This is a behavioral warning system. A quiet report cannot establish that a machine is clean.
 
 ## Get started
 

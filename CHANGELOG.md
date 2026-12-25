@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.0-rc.2 · December 2026
+
+- Improved file identity and descriptor counts across Linux service sandboxes without adding privileges.
+- Added Linux TCP listener comparison in the sampler's network namespace, independent of socket ownership. Reports show partial identity and ownership coverage.
+- Existing approvals remain usable. Review a new candidate to enable namespace listener comparisons. Upgrade the observer first when streaming from a newer collector to a separate observer.
+
 ## 1.0.0-rc.1 · December 2026
 
 The first packaged candidate for standalone Linux and Windows monitoring. [Release evidence and remaining checks](docs/testing.md) track readiness for v1.0.0.

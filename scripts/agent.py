@@ -21,7 +21,7 @@ from monitor import MAX_BASELINE, command, learn, snapshots
 from reports import describe, inspect, render, stamp
 from runtime import run
 
-VERSION = "1.0.0-rc.1"
+VERSION = "1.0.0-rc.2"
 PLATFORM = "windows" if os.name == "nt" else "linux"
 SOURCE = "local:" + socket.gethostname()
 

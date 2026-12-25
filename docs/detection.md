@@ -66,6 +66,7 @@ Growth requires at least six consecutive increases and a final value above U. A 
 ## Network rules
 
 - `new_listener` records an unfamiliar local TCP listener or UDP bind, including address and port.
+- `new_namespace_listener` records a new Linux TCP listening address and port in the sampler's network namespace. This suspicious finding is independent of the owning PID. The service learns up to 512 distinct addresses only from complete network samples. Review the namespace row separately from image profiles. Older baselines need a new reviewed candidate for this rule. A missing table after approval produces a coverage gap.
 - `new_peer` records an unfamiliar connected peer. Comparison keeps protocol and address and ignores variable peer ports. The detector stores up to three new examples and a total per finding.
 - `first_network` requires an image with previously observed, empty listener and peer sets. Missing data never establishes inactivity.
 

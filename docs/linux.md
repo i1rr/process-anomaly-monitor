@@ -64,6 +64,8 @@ To return to the default scope, run `sudo sh packaging/linux/install.sh install`
 
 ## First run and baseline
 
+The sampler reads TCP listeners in its network namespace even where it cannot enumerate another account's sockets. Compare the `tcp_listeners` count with expected services. A null count means the table was unavailable. When fewer than half of visible processes have socket attribution or a file identity, status explicitly warns about that limitation. Check the exact counts even without a warning. The Linux file check accepts only selected local filesystem types from the sampler and PID 1 mount tables. Private mount namespaces and container filesystems can still limit coverage.
+
 Initially, status can return a warning and exit with code 1 because only inventory is available. Examine the visible process, permission and network coverage before trusting any baseline.
 
 Use the installed command under the service identity. Here is an example for a user installation. A 24-hour candidate at five seconds per sample covers a day of representative activity. A longer period can be necessary for scheduled jobs. Learning can run alongside monitoring.
