@@ -14,12 +14,24 @@ For a per-user installation run `process-monitor inbox` directly. The foreground
 
 ## Repeat review
 
+The Evidence column counts five requirements. Select an item for sample coverage, child and parent file identities, ordinary account and privilege, observed socket state and package checks. A full count cannot authorize a decision. Use **Individual only** to see up to 80 other recurring routine contexts per host, including those outside the normal page. These are read-only examples. The CLI prints them with `inbox --repeats`.
+
+One row per distinct process run can enter a preview. If the same run appears in multiple old incidents, earlier decisions on that run exclude its other entries. No historical records are deleted or silently approved. A new monitor episode can add samples to an unchanged, recent, undecided routine incident. Changes in identity, scope, parent start, higher severity or a review keep new episodes separate.
+
 1. In **Process Review**, choose **Repeat review**. The count covers up to 80 groups per writable host. The agent looks across the retained journal, including routine findings outside the ordinary 1,000-item page. On Linux use `sudo -u process-monitor /usr/local/bin/process-monitor inbox --repeats`.
 2. Inspect the first example. Choose **Expected this time** only if you know why it ran. Refresh after a CLI decision. A previous individual decision for this exact context within seven days can also serve as the example.
 3. Select **Review matches**. Check the host, executable and parent paths, signal, account, incident numbers, times, sample counts and process IDs. Supply a reason and confirm up to 20 occurrences from the last 24 hours. Cancel if any item is unclear. The CLI asks for the word expected and the displayed count.
 4. Each occurrence gets a separate history entry. The entire selection is rechecked in one transaction. A changed selection, expired five-minute preview or concurrent review requires a refresh. On an interrupted connection, check History before retrying. Use **Undo review** on each mistaken decision or open its ID from the CLI.
 
 Groups require independent runs, matching executable and parent identities, the same ordinary account and privilege, complete evidence, and empty observed socket sets. Only routine image or parent findings qualify after individual review of an example. High and suspicious activity, shells, interpreters, sensitive tools, elevated or incomplete contexts, changed behavior and unresolved investigations remain individual. Grouped decisions cannot create future rules or serve as manual examples. **Group repeats** and **Show related** are navigation tools.
+
+## Package checks
+
+The owner can put a private `packages.json` beside the journal. Supply an object keyed by absolute executable path. Each value has exactly two fields, `source` (a short package and version label) and `sha256` (64 lowercase hex digits). Use forward slashes and lowercase on Windows and canonical local paths on Linux. Use mode 0600 on Linux. Keep the list, receipts and private paths out of source control.
+
+Obtain expected digests independently from authenticated package metadata or a publisher-verified distribution. Check the package archive against the trusted index before extracting member digests. For Authenticode, verify the expected publisher and stable bytes before pinning. Never accept an unknown installed binary as its own reference. The monitor trusts the operator who provisions this list.
+
+The service checks configured files in a background thread at startup and daily. Run `process-monitor verify-files` as the state owner for an immediate check, or use `agent.py verify-files --state PATH` on Windows. Results are stored in `verification.json`. A changed list invalidates the receipt. Checks expire in seven days. Refresh references after a verified update. A changed or missing file, a stale check or a different recorded identity prevents repeat approval and seven-day rules. The service rehashes both configured files at confirmation. A hash establishes on-disk equality at check time only. It cannot validate arguments, loaded code, or the purpose of a launch. Hashes never generate decisions.
 
 ## Decisions
 

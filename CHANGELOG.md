@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.0-rc.9 · December 2026
+
+- Added a separate opt-in Linux descriptor reader mode with a directory-only seccomp worker. The main service keeps its empty capability set. Sampling isolates network tables and executable evidence by namespace.
+- Verify local file and parent identities against a private SHA-256 reference list. Recheck files before repeat confirmations. Browser test tools, container workloads and incomplete evidence stay individual.
+- Count distinct runs in repeat previews and fold unchanged routine observations across short agent restarts. Show five evidence checks and a read-only **Individual only** view.
+
 ## 1.0.0-rc.8 · December 2026
 
 - Added **Repeat review** to the Windows client and CLI. Preview and confirm up to 20 matching routine occurrences after reviewing a first example. Recheck identities, evidence, history and eligibility before saving all decisions together. Each can be undone separately.
