@@ -1,5 +1,17 @@
 # Review activity
 
+## Shell launches
+
+Search **Process Review** by shell or child executable. The detail pane shows the launcher, shell and up to four direct child programs sampled together when the incident opened. The service compares file identities with available package receipts. This uses the existing process snapshot on either platform and needs no extra privileges or logging.
+
+An observed child is evidence of a process relationship. It can be a helper. It does not identify a script, arguments or user intent. Shell builtins and short commands may leave no visible child. A missing path, ambiguous start time, different isolation context or unavailable identity leaves a link unresolved. Older records have no launch sample. No arguments, environments or command text are collected.
+
+The journal keeps distinct runs and decisions. An unchanged, undecided shell can resume its earlier incident on a restart within ten minutes when its lifetime and recorded evidence still match. A newly observed command opens another incident even in the same shell. A command ending does not create a fresh alert on its own.
+
+Shell-only repeats share a report heading when the recorded scope and command file identities match. Expand it to see individual records. The daily summary counts these repeats in `shell_repeats` and shows `occurrences` on the representative flag. High totals still count incidents. Combined network or privilege signals, health events and separate investigations retain their own flags. The inbox gives distinct high contexts space before filling the page with repeated shell records. Use **Show related** or clear **Group repeats** to navigate individual IDs. Each shell decision is manual and covers only the selected ID.
+
+## Open the inbox
+
 Open **Process Review** in Start on the [personal Windows installation](windows-user.md). The private window reads the local agent and, when configured, the Linux system journal over SSH. Select an incident to see its host, time, full recorded paths, parent, signal, observations, available privilege and file evidence and suggested checks. Use the filter to see suggestions, earlier decisions or all activity. **History** shows the latest 50 decisions per host. Refresh after an outage or if a preview expires. The HTML reports remain read-only.
 
 On Linux use the installed CLI as the state owner. For a system agent the following commands open review, select one older incident by its local ID, and print the retained audit log.

@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.0-rc.10 · December 2026
+
+- Show the launcher, shell and directly observed executable in private reports and Process Review. Search by command name. No command arguments are collected.
+- Reuse an identical open shell incident on a short agent restart. A different observed command, changed context or earlier decision keeps the new alert separate.
+- Reserve space for distinct high findings before shell repeats. Daily flags and HTML group matching shell-only records while keeping individual IDs, decisions and full incident counts.
+
 ## 1.0.0-rc.9 · December 2026
 
 - Added a separate opt-in Linux descriptor reader mode with a directory-only seccomp worker. The main service keeps its empty capability set. Sampling isolates network tables and executable evidence by namespace.
