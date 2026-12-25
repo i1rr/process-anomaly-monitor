@@ -89,6 +89,9 @@ def coverage():
         raise AssertionError(f"Missing active sample, warnings={data['warnings']}")
     status = process_status(unit)
     assert int(status["CapEff"], 16) == 0 and int(status["CapBnd"], 16) == 0
+    if sock.exists():
+        print(f"Executable identities visible={data['file_identity_visible']}", flush=True)
+        assert data["file_identity_visible"] > 1
     return data["visible"] - data["limited"], data["visible"]
 
 

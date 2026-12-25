@@ -137,10 +137,9 @@ struct FileDescriptor {
 
 using Mounts = std::unordered_set<std::uint64_t>;
 
-Mounts local_mounts() {
-    std::ifstream input("/proc/self/mountinfo");
+void add_local_mounts(Mounts& result, const char* table) {
+    std::ifstream input(table);
     std::array<char, 8192> buffer;
-    Mounts result;
     for (int i = 0; i < 4096 && input.getline(buffer.data(), static_cast<std::streamsize>(buffer.size())); ++i) {
         View line(buffer.data());
         const auto separator = line.find(" - ");
@@ -152,6 +151,15 @@ Mounts local_mounts() {
              type == "f2fs" || type == "ext3" || type == "ext2" || type == "squashfs") &&
             parse(token(line), id)) result.insert(id);
     }
+}
+
+Mounts local_mounts() {
+    Mounts result;
+    add_local_mounts(result, "/proc/self/mountinfo");
+    // A sandboxed sampler has its own mount IDs. An O_PATH handle for a
+    // host executable still refers to the mount in the host namespace.
+    if (link_text("/proc/self/ns/mnt") != link_text("/proc/1/ns/mnt"))
+        add_local_mounts(result, "/proc/1/mountinfo");
     return result;
 }
 
@@ -262,7 +270,14 @@ struct Network {
 
     void attach(const fs::path& dir, Process& p) {
         std::unique_ptr<DIR, CloseDirectory> fd(::opendir((dir / "fd").c_str()));
-        if (!fd) return;
+        if (!fd) {
+            // Linux 6.2+ exposes an aggregate count even when per-descriptor
+            // enumeration is denied. Older kernels report zero for unknown.
+            struct stat info{};
+            if (::lstat((dir / "fd").c_str(), &info) == 0 && S_ISDIR(info.st_mode) && info.st_size > 0)
+                p.handles = static_cast<std::uint64_t>(info.st_size);
+            return;
+        }
         const int directory = ::dirfd(fd.get());
         const bool visible = available && current_ns == link_text(dir / "ns/net");
         if (visible) {
