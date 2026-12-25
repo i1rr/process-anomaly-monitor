@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.0-rc.4 · December 2026
+
+- Added manual occurrence review, expiring workload decisions, revocation and history to the Windows personal installation and cross-platform CLI.
+- Added continuous local workload statistics, independent-run checks and joined privilege and file evidence in new baseline candidates. Update remote observers before streaming the new collector field.
+- Added opt-in, read-only AI selection of predefined checks. No cloud configuration or automatic approvals are included.
+
 ## 1.0.0-rc.3 · December 2026
 
 - Fixed a race in which an intentional service stop could produce a collector outage alert. Unexpected stream loss still generates an incident and schedules delivery.

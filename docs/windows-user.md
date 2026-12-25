@@ -1,6 +1,6 @@
 # Monitoring at Windows sign-in
 
-The optional [sign-in launcher](https://github.com/i1rr/process-anomaly-monitor/blob/main/packaging/windows/user_monitor.py) runs the standalone Windows package under a standard interactive account. The [report reader](https://github.com/i1rr/process-anomaly-monitor/blob/main/packaging/windows/review_hosts.py) refreshes a private 24-hour report for this account and optionally a Linux system agent. Both helpers are supplied in the source checkout, separately from the RC3 archives.
+The optional sign-in launcher runs under a standard interactive account. The report reader and [Process Review](review.md) window support this account and an optional Linux system agent. The matching helpers are included under packaging/windows in the RC4 archive.
 
 Use this setup for a PC where monitoring should follow your login. It cannot collect while the computer sleeps, is off or you are signed out. Other accounts and protected processes may hide fields. The account can change its own code and history. For startup before login and stronger separation use the [Windows service](windows.md). Avoid installing two monitors for the same workload.
 
@@ -25,7 +25,9 @@ New-Item -ItemType Directory -Path "$base\state","$base\reports"
 $archive = Read-Host 'Path to the verified Windows ZIP'
 Expand-Archive -LiteralPath $archive -DestinationPath "$base\runtime"
 & "$base\runtime\install.ps1" -Action Validate
-Copy-Item -LiteralPath .\packaging\windows\user_monitor.py,.\packaging\windows\review_hosts.py -Destination $base
+foreach ($helper in 'user_monitor.py','review_hosts.py','review_window.py','ProcessReview.ps1') {
+    Copy-Item -LiteralPath "$base\runtime\packaging\windows\$helper" -Destination $base
+}
 Set-Content -LiteralPath "$base\review.json" -Value '{}' -Encoding utf8NoBOM
 $python = "$base\runtime\python\python.exe"
 $pythonw = "$base\runtime\python\pythonw.exe"
@@ -39,6 +41,23 @@ With the empty JSON object only Windows is reviewed. To add an already authorize
 ~~~
 
 This optional report pulls private process evidence to the Windows account over SSH. The separate [independent observer](operations.md) uses redacted categories instead. Keep credentials and aliases out of the repository.
+
+To opt into manual remote decisions, add a second field named `decision_host` with the identical trusted alias. The SSH account also needs authorization for the fixed command below. The structured decision travels on standard input. Keep the ordinary report connection read-only unless both options are intentional.
+
+~~~sh
+/usr/bin/sudo -n -u process-monitor /usr/local/bin/process-monitor decision
+~~~
+
+After verifying the helper files, create a **Process Review** shortcut in the current user's Start menu. The window uses Windows PowerShell with the existing script execution policy.
+
+~~~powershell
+$link = (New-Object -ComObject WScript.Shell).CreateShortcut(
+    (Join-Path ([Environment]::GetFolderPath('Programs')) 'Process Review.lnk'))
+$link.TargetPath = $pythonw
+$link.WorkingDirectory = $base
+$link.Arguments = '-I -B "' + $base + '\review_hosts.py" --inbox'
+$link.Save()
+~~~
 
 ## Run and check
 

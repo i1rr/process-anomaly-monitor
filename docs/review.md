@@ -1,0 +1,44 @@
+# Review activity
+
+Open **Process Review** in Start on the [personal Windows installation](windows-user.md). The private window reads the local agent and, when configured, the Linux system journal over SSH. Select an incident to see its host, time, full recorded paths, parent, signal, observations, available privilege and file evidence and suggested checks. Use the filter to see suggestions, earlier decisions or all activity. **History** shows the latest 50 decisions per host. Refresh after an outage or if a preview expires. The HTML reports remain read-only.
+
+On Linux use the installed CLI as the state owner. For a system agent the following commands open review, select one older incident by its local ID, and print the retained audit log.
+
+~~~sh
+sudo -u process-monitor /usr/local/bin/process-monitor inbox
+sudo -u process-monitor /usr/local/bin/process-monitor inbox --id 42
+sudo -u process-monitor /usr/local/bin/process-monitor inbox --history
+~~~
+
+For a per-user installation run `process-monitor inbox` directly. The foreground CLI on either platform accepts `scripts/agent.py inbox --state PATH` with the isolated Python runtime. The interactive list prints up to 40 items. The Windows inbox reads the latest 1,000 per host. The static combined report covers the last day within that limit. Counts refer to incident groups. Observations include repeated samples of one process.
+
+## Decisions
+
+- **Expected this time** records one occurrence. A new process instance or changed evidence gets a separate review. A signature on a shell cannot tell you which command ran.
+- **Investigate** keeps the item visible and cancels any matching trial. Undo the investigation explicitly when resolved. An old trial stays cancelled.
+- **Later** defers a review-level item for one hour. High and suspicious alerts have no defer option.
+- **Remember for 7 days** lowers inbox priority for exact future matches to one low-priority new image or new parent. The preview shows how many independent matching runs were observed. The service needs at least three, separated by at least 24 hours from first to last, and a manually confirmed earlier example before the most recent run. Frequency alone never grants approval.
+- **CPU for 1 hour** applies only to a live, continuous, isolated sustained CPU finding. Confirm the workload separately. The displayed ceiling rounds the highest sustained value in the episode up to the next 25 percentage points. One logical core is 100%. A higher band, interrupted evidence or a different run requires another review.
+- **Undo review** clears the occurrence decision. **Revoke rule** ends a matching future rule. Expiry or revocation restores priority in the next refreshed view. A saved receipt identifies the journal revision. The running service checkpoints its observed revision with the next sample.
+
+Future rules require a current covered checkpoint, an approved baseline, visible parent and child paths and file IDs, matching ordinary accounts, standard Windows tokens or zero Linux effective capabilities, and observed empty socket sets. Recognized shells, interpreters, temporary locations, process-event-only rows and incomplete evidence get occurrence review only. File IDs are metadata. They cannot authenticate mapped code. An active playback session cannot be inferred from CPU alone. Other detections, severity, health warnings, the baseline, observer export and delivery queue remain independent of these review labels.
+
+## Continuous learning
+
+The active service records matching process runs and UTC start days from retained snapshot findings. In covered intervals it also samples workload context about every five minutes, allowing up to 512 roles per sample. High and suspicious processes are excluded from the resource reference. The bounded hourly series keeps the highest sampled CPU and corresponding memory for each observed image, parent, file and privilege relationship. The inbox displays the median and observed hours. This is sparse context for the reviewer. Gaps, sleep, capacity limits, short processes and missing permissions reduce the available evidence.
+
+The journal keeps up to 32,768 hourly records for 30 days. It retains the most recent 8,192 decisions in a checksum chain. A failed chain check suspends decisions and surfaces a health warning. Back up stopped state privately. The state account can rewrite local checksums and decisions. The service uses OS access control and authenticated SSH. A review token only guards against stale input or selecting the wrong journal. Previews expire after five minutes. Refresh on an uncertain result and check History before retrying.
+
+Existing baseline files remain unchanged. Newly learned full candidates preserve observed parent, account, privilege and file combinations where available. Older ambiguous profiles surface an unverified context. Full baseline replacement remains a separate [operator procedure](operations.md).
+
+## Optional AI
+
+No model is installed, contacted or required by default. To opt in, create a private `advisor.json` beside the Windows personal launcher, or in the state directory for the interactive CLI. Use mode 0600 as the state owner on Linux. The following example expects a separately managed, compatible local chat completions endpoint. Replace the example model ID with one supported by your provider.
+
+~~~json
+{"endpoint":"http://127.0.0.1:11434/v1/chat/completions","model":"your-local-model","token":"","cloud":false}
+~~~
+
+Local mode requires a literal loopback address. A remote provider requires HTTPS, an explicit `"cloud":true` setting and any required bearer token. Protect the configuration as a credential. Restart the review window after configuration. Choose **Ask AI** or **ai** to preview the destination and incident categories. Each request requires confirmation. The provider receives the model ID, fixed instructions and checklist, known signal codes, yes/no indicators and overlapping categories seen within five minutes on another loaded host. It may retain that information. The client omits names, paths, raw arguments, addresses, user IDs, decision notes and timestamps.
+
+The model can only rank predefined investigation checks. The client refuses redirects, tool requests, free-form replies and unknown steps. Advice has no execution, approval, remote login or notification capability. Removing the file disables the option. A model failure has no effect on detection or decisions.

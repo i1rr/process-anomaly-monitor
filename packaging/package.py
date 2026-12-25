@@ -80,13 +80,18 @@ def package(build, output, archive):
     paths = ["LICENSE", "README.md", "SECURITY.md", "VERSION", "ROADMAP.md",
              "docs/architecture-proposal.md", "docs/detection.md", "docs/event-sources.md",
              "docs/linux.md", "CHANGELOG.md", "docs/operations.md", "docs/windows.md",
-             "docs/testing.md", "docs/threat-model.md", "docs/release.md", "docs/failure-modes.md"]
+             "docs/testing.md", "docs/threat-model.md", "docs/release.md", "docs/failure-modes.md",
+             "docs/review.md"]
     paths.extend("scripts/" + s + ".py" for s in SCRIPTS)
     if not windows:
         paths.extend(["packaging/linux/install.sh", "packaging/linux/" + NATIVE + ".service",
                       "packaging/linux/" + NATIVE + ".user.service",
                       "packaging/linux/" + NATIVE + "-collector.socket",
                       "packaging/linux/" + NATIVE + "-collector@.service"])
+    else:
+        paths.append("docs/windows-user.md")
+        paths.extend("packaging/windows/" + name for name in (
+            "review_hosts.py", "review_window.py", "ProcessReview.ps1", "user_monitor.py"))
     files = {p: (ROOT / p).read_bytes().replace(b"\r\n", b"\n") for p in paths}
     binary = NATIVE + (".exe" if windows else "")
     files[binary] = (build / binary).read_bytes()

@@ -19,7 +19,7 @@ The report shows the most recent 100 incidents by default. It refreshes on disk 
 
 ## Review a baseline
 
-Inventory mode reports what is visible and applies rules that need no history. Most programs initially appear unfamiliar. The service never learns into an approved baseline. Learning uses a separate sampler and leaves the active observer running. Avoid starting more than one candidate for the same state.
+Inventory mode reports what is visible and applies rules that need no history. Most programs initially appear unfamiliar. The service never learns into an approved baseline. [Continuous review](review.md) uses the running service. Full candidate collection uses a separate sampler and leaves the active observer running. Avoid starting more than one candidate for the same state.
 
 ~~~sh
 sudo -u process-monitor /usr/local/bin/process-monitor learn --samples 17280
