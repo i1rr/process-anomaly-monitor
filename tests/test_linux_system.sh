@@ -42,9 +42,12 @@ os.umask(0o022)
 
 def diagnosis():
     # Only service manager diagnostics for the private disposable fixture.
-    subprocess.run(["journalctl", "--no-pager", "-o", "cat", "-n", "32",
-                    "-u", unit, "-u", listener, "-u", name + "-collector@*.service",
-                    "_COMM=systemd"], check=False)
+    journal = subprocess.run(["journalctl", "--no-pager", "-o", "cat", "-n", "40",
+                              "-u", unit, "-u", listener, "-u", name + "-collector@*.service"],
+                             capture_output=True, text=True, check=False)
+    for line in journal.stdout.splitlines():
+        if any(s in line for s in ("Failed at step", "Failed to set up", "status=", "NAMESPACE")):
+            print(line[:300], flush=True)
 
 
 def call(*cmd, user=None, accepted=(0,), timeout=160):
@@ -148,6 +151,8 @@ with tempfile.TemporaryDirectory(prefix="monitor-system-") as scratch:
         status = process_status(instances[0])
         assert int(status["Uid"].split()[1]) not in (0, agent.pw_uid)
         assert int(status["NoNewPrivs"]) == 1 and int(status["Seccomp"]) == 2
+        helper_pid = int(call("systemctl", "show", "-p", "MainPID", "--value", instances[0]))
+        assert not (Path(f"/proc/{helper_pid}/root") / sock.relative_to("/")).exists()
         for key in ("CapEff", "CapPrm", "CapBnd", "CapAmb"):
             assert int(status[key], 16) == 1 << 19
         # Check a second connection for candidate learning alongside monitoring.

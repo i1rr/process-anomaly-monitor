@@ -25,7 +25,10 @@ ProtectKernelTunables=yes
 ProtectKernelLogs=yes
 ProtectClock=yes
 ReadOnlyPaths=/proc
-InaccessiblePaths=/etc /var /run /tmp -/dev/shm
+InaccessiblePaths=/etc /var /tmp -/dev/shm
+# systemd 255 needs to prepare its own nested mount under /run. Use
+# an empty read-only filesystem here so host runtime data stays hidden.
+TemporaryFileSystem=/run:ro,nosuid,nodev,noexec
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
 RestrictRealtime=yes
