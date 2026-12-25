@@ -13,6 +13,7 @@ case "${GITHUB_EVENT_NAME:-}" in
 esac
 exec sudo -n /usr/bin/python3 -I -B - "$0" "$@" <<'PYTHON'
 import grp
+import atexit
 import json
 import os
 from pathlib import Path
@@ -89,6 +90,22 @@ for lookup in (pwd.getpwnam, grp.getgrnam):
     except KeyError:
         continue
     raise AssertionError("test account or group already exists")
+
+# Hosted images make /opt writable for tool installation. Reproduce the
+# root-owned parent directories required by production, on this fresh VM
+# only. Restore both mode and owner even on a failed lifecycle check.
+def restore_parent(path, info):
+    os.chown(path, info.st_uid, info.st_gid, follow_symlinks=False)
+    os.chmod(path, stat.S_IMODE(info.st_mode))
+
+
+for path in (Path("/opt"), Path("/usr/local"), Path("/usr/local/bin")):
+    info = path.lstat()
+    assert stat.S_ISDIR(info.st_mode)
+    if info.st_uid != 0 or info.st_mode & 0o022:
+        atexit.register(restore_parent, path, info)
+        os.chown(path, 0, 0, follow_symlinks=False)
+        os.chmod(path, 0o755)
 
 with tempfile.TemporaryDirectory(prefix="monitor-system-") as scratch:
     package = Path(scratch)
