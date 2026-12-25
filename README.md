@@ -6,6 +6,8 @@ A read-only process monitor for Linux and Windows. Run it on one machine with **
 
 ## Get started
 
+The [1.0.0-rc.2 qualification record](https://github.com/i1rr/process-anomaly-monitor/blob/main/docs/releases/1.0.0-rc.2.md) links the tested packages and their SHA-256 checksums.
+
 Use the package for your OS and CPU from a successful [main workflow run](https://github.com/i1rr/process-anomaly-monitor/actions/workflows/test.yml). Download the matching artifact and extract its outer ZIP. Verify the archive against a trusted SHA-256 before extracting it. For Linux choose the Ubuntu release matching the target's system libraries. See [building and verifying packages](docs/release.md).
 
 | Platform | Install from the extracted package | Read the report |
