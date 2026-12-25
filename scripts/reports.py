@@ -160,6 +160,9 @@ def render(db, limit=100, minimum="info", now=None):
                 lines.append(f'<span>{name} <b>{safe(s[key])}/{safe(s["visible"])}</b></span>')
         if s.get("tcp_listeners") is not None:
             lines.append(f'<span>TCP listeners <b>{safe(s["tcp_listeners"])}</b></span>')
+        if s.get("isolated"):
+            lines.append(f'<span>Isolated socket owners <b>{safe(s.get("scoped_network"))}/{safe(s["isolated"])}</b>'
+                         f' · Docker processes {safe(s.get("docker"))}</span>')
         lines.append('</div>')
     lines.append('<details><summary>Coverage and delivery</summary><pre>' +
                  safe(json.dumps(s, indent=2, sort_keys=True)) + '</pre></details>')
@@ -179,6 +182,7 @@ def render(db, limit=100, minimum="info", now=None):
                   '<span class="muted">' + safe(check) + '</span>',
                   f'<details><summary>Evidence · #{row["id"]}</summary>',
                   f'<p>First observed {stamp(row["first"])} UTC</p>',
+                  '<pre>' + safe(json.dumps(row.get("review", {}).get("files", {}), indent=2)) + '</pre>',
                   '<pre>' + safe(json.dumps(e, indent=2, sort_keys=True)) + '</pre></details></article>']
     if not count:
         lines.append('<article>No incidents match this filter.</article>')

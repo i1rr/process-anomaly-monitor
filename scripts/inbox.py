@@ -9,7 +9,8 @@ import time
 import advisor
 from ledger import connect, decode, encode, entries
 from reports import describe, inspect, stamp
-from reviews import BATCH_GROUPS, BATCH_SIZE, annotate, decide, history, repeat_rows
+from reviews import (BATCH_GROUPS, BATCH_SIZE, EMPTY_NETWORK, annotate, decide, history,
+                     incomplete_rows, ordinary_path, repeat_rows, same_host)
 
 LABELS = {"expected": "Expected this time", "investigate": "Investigate", "undo": "Undo review",
           "remember": "Remember for 7 days", "session": "CPU for 1 hour", "defer": "Later (1 hour)",
@@ -36,6 +37,50 @@ def guidance(row):
     return " ".join(lines)
 
 
+def coverage(event, review):
+    ctx = event.get("context") or {}
+    files = review.get("files", {})
+    account = event.get("account")
+    user = account or event.get("euid")
+    privilege = "standard" if account else "caps:0"
+    checks = [
+        ("Complete sample", ctx.get("covered") is True and not event.get("details_truncated")),
+        ("Child and parent file IDs", ctx.get("file_id") and ctx.get("parent_file_id")),
+        ("Matching ordinary accounts", user and user == ctx.get("parent_user") and
+         ctx.get("privilege") == ctx.get("parent_privilege") == privilege),
+        ("Observed empty socket set", ctx.get("network") == EMPTY_NETWORK),
+        ("Both package hashes", files.get("verified")),
+    ]
+    summary = f"{sum(bool(v) for _, v in checks)}/{len(checks)}"
+    lines = [f"Evidence   {summary} checks met"]
+    if ctx.get("isolation"):
+        lines.append("Scope   " + quoted(ctx["isolation"]))
+    lines.extend(("[+] " if v else "[-] ") + title for title, v in checks)
+    for key in ("image", "parent"):
+        proof = files.get(key, {})
+        if proof:
+            lines.append(key.title() + "   " + proof["status"] + (
+                "   " + quoted(proof["source"]) + "   " + stamp(proof["checked"]) + " UTC"
+                if proof.get("source") else ""))
+    if event.get("severity") != "review" or event.get("reasons") not in (["new_image"], ["new_parent"]):
+        why = "This signal needs individual review."
+    elif not same_host(ctx):
+        why = "Isolated or uncertain namespace. Review individually."
+    elif not all(ordinary_path(event.get(k)) for k in ("image", "parent")):
+        why = "Sensitive tool, temporary location or unknown path. Review individually."
+    elif not all(v for _, v in checks):
+        why = "Incomplete evidence. Review individually."
+    elif review.get("batch"):
+        why = "Eligible for a manual batch preview."
+    elif review.get("repeats"):
+        why = "Review one example before confirming matches."
+    elif review.get("learning", {}).get("investigating"):
+        why = "An investigation is still open."
+    else:
+        why = "No eligible batch. Check distinct open runs, prior decisions and changes on this run."
+    return summary, [why, *lines]
+
+
 def presentation(host, row, writable, *, detail=False):
     event, review = row["evidence"], row.get("review", {})
     reasons = event.get("reasons") or [row["event"]]
@@ -49,6 +94,14 @@ def presentation(host, row, writable, *, detail=False):
     if writable and review.get("batch") and "expected" in actions:
         actions.insert(0, "batch")
     state = review.get("status", "open")
+    separate = row.get("separate", 0)
+    if type(separate) is not int or not 0 <= separate <= 32768:
+        raise ValueError("invalid distinct count")
+    if separate:
+        actions = []
+    score, checks = coverage(event, review)
+    if row["event"] != "anomaly":
+        score = "-"
     if (type(number) is not int or not 0 < number < 2**63 or row["severity"] not in ORDER
             or state not in (*OPEN, "expected", "remembered", "session", "deferred", "monitor")
             or not isinstance(actions, list) or not all(k in LABELS for k in actions)):
@@ -57,7 +110,7 @@ def presentation(host, row, writable, *, detail=False):
         return dict(key=f"{host}/{number}", host=host, number=number, level=row["severity"], status=state,
                     program=label, signals=quoted(", ".join(reasons).replace("_", " "))[1:-1][:160],
                     actions=actions, proposal=bool({"remember", "session"}.intersection(actions)), repeats=count,
-                    when=stamp(row["last"]))
+                    score=score, separate=separate, when=stamp(row["last"]))
     learned = review.get("learning", {})
     hits = int(row["hits"])
     lines = [f"{host}   #{number}   {row['severity'].upper()}   {state.upper()}",
@@ -65,6 +118,10 @@ def presentation(host, row, writable, *, detail=False):
              "", guidance(row), "", "Program  " + quoted(event.get("image")),
              "Parent   " + quoted(event.get("parent")),
              "Signals  " + quoted(reasons)]
+    if row["event"] == "anomaly":
+        lines[2:2] = ["", *checks]
+    if separate:
+        lines[0:0] = [f"{separate} distinct runs. Read-only example from the last day.", ""]
     if learned:
         lines += ["", f"Matching runs   {int(learned['runs'])}     Days observed (UTC)   {int(learned['days'])}",
                   "A previous run was reviewed." if learned.get("reviewed_example") else
@@ -93,7 +150,8 @@ def presentation(host, row, writable, *, detail=False):
         lines += ["", "This connection is read-only."]
     if not count and not {"remember", "session"}.intersection(actions):
         lines += ["", "No new future rule available. A review applies to this occurrence only."]
-    lines += ["", "Local evidence", json.dumps(event, ensure_ascii=True, indent=2, sort_keys=True)]
+    lines += ["", "Local evidence", json.dumps(event, ensure_ascii=True, indent=2, sort_keys=True),
+              "Package checks", json.dumps(review.get("files", {}), ensure_ascii=True, indent=2)]
     return "\r\n".join(lines)
 
 
@@ -106,8 +164,9 @@ def list_local(root, limit=1000, number=None, *, include_repeats=False):
             rows = [dict(row, event=row["kind"], evidence=decode(row["body"]))] if row else []
         else:
             rows = list(entries(db, limit, priority_since=health["report_time"]-86400))
+        repeats = repeat_rows(db, health["report_time"]) if include_repeats else []
         return dict(health=health, incidents=annotate(db, rows, health["report_time"]), history=history(db),
-                    repeats=repeat_rows(db, health["report_time"]) if include_repeats else [])
+                    repeats=repeats, separate=incomplete_rows(db, health["report_time"], repeats) if include_repeats else [])
 
 
 class Inbox:
@@ -128,7 +187,8 @@ class Inbox:
                 health = report["health"]
                 rows = list(report["incidents"])
                 extras = report.get("repeats", []) if submit else []
-                if len(rows) > 1000 or len(extras) > BATCH_GROUPS:
+                separate = report.get("separate", [])
+                if len(rows) > 1000 or max(len(extras), len(separate)) > BATCH_GROUPS:
                     raise ValueError("page too large")
                 page = [presentation(host, row, bool(submit)) for row in rows]
                 for extra in extras:
@@ -139,6 +199,13 @@ class Inbox:
                     page.append(entry)
                 normal = len(rows)
                 rows.extend(extras)
+                for extra in separate:
+                    entry = presentation(host, extra, False)
+                    if entry["separate"] < 2 or entry["repeats"]:
+                        raise ValueError("invalid evidence page")
+                    entry["key"] += "/separate"
+                    page.append(entry)
+                rows.extend(separate)
                 if len({x["key"] for x in page}) != len(rows):
                     raise ValueError("duplicate incident")
                 warnings = list(health["warnings"])
@@ -181,7 +248,8 @@ class Inbox:
                      "Only these occurrences will be marked expected. No future rule.",
                      "", "Program  " + quoted(event["image"]), "Parent   " + quoted(event["parent"]),
                      "Signals  " + quoted(event["reasons"]), "Account  " + quoted(event.get("account") or event.get("euid")),
-                     "Same file identities and ordinary privileges. No observed sockets.", "",
+                     "Same file identities and ordinary privileges. No observed sockets.",
+                     *coverage(event, row["review"])[1], "",
                      "Incident     First seen to last seen (UTC)     Samples     PID"]
             for number, first, last, hits, pid in batch["items"]:
                 lines.append(f"#{number}     {stamp(first)} to {stamp(last)}     {int(hits)}     {int(pid)}")
@@ -231,7 +299,12 @@ def interactive(root, number=None, repeats=False):
                            lambda req: decide(root, req))},
                 root / "advisor.json")
     page = box.refresh()
-    page["items"] = [item for item in page["items"] if bool(item["repeats"]) == repeats]
+    if repeats:
+        for item in (i for i in page["items"] if i["separate"]):
+            row = box.items[item["key"]][2]
+            print("Individual", item["number"], item["program"], item["score"],
+                  coverage(row["evidence"], row["review"])[1][0])
+    page["items"] = [item for item in page["items"] if not item["separate"] and bool(item["repeats"]) == repeats]
     print(*page["messages"])
     if repeats and not page["items"]:
         print("No eligible routine groups. New and sensitive findings need individual review.")

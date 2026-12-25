@@ -58,7 +58,7 @@ def respond(box, req, peers=()):
         rows = []
         for item in result["items"]:
             event = box.items[item["key"]][2]["evidence"]
-            family = digest([item["host"], bool(item["repeats"]), item["level"], item["status"], event.get("parent"),
+            family = digest([item["host"], bool(item["repeats"]), bool(item["separate"]), item["level"], item["status"], event.get("parent"),
                              event.get("image"), event.get("reasons"), event.get("source"),
                              event.get("listener"), event.get("event")])
             parent = (event.get("parent") or "").replace("\\", "/").split("/")[-1]
@@ -99,7 +99,8 @@ def serve(smoke=False):
                 peer = "Linux" if host == "Windows" else "Windows"
                 response = respond(box, req, snapshots.get(peer, ()))
                 if req["op"] == "refresh":
-                    snapshots[host] = tuple(entry[2] for entry in box.items.values() if not entry[3]["repeats"])
+                    snapshots[host] = tuple(entry[2] for entry in box.items.values()
+                                            if not entry[3]["repeats"] and not entry[3]["separate"])
                 elif req["op"] == "decide":
                     snapshots[host] = ()
             except (sqlite3.Error, ValueError, KeyError, OSError, EOFError, TypeError, RuntimeError, StopIteration,

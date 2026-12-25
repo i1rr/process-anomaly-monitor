@@ -25,6 +25,8 @@ internal sealed class Finding
     public string family { get; set; }
     public int related { get; set; }
     public int repeats { get; set; }
+    public int separate { get; set; }
+    public string score { get; set; }
     public bool proposal { get; set; }
     public string[] actions { get; set; }
     public string Search;
@@ -235,7 +237,7 @@ internal sealed class Review : Form
             main.Controls.Add(health[Hosts[i]], 0, i+1);
         }
         mode.Items.AddRange(new object[] { "Needs review", "Suggestions", "Reviewed / deferred", "All activity",
-                                           "Repeat review" });
+                                           "Repeat review", "Individual only" });
         machine.Items.AddRange(new object[] { "Both hosts", "Windows", "Linux" });
         mode.DropDownStyle = machine.DropDownStyle = ComboBoxStyle.DropDownList;
         mode.SelectedIndex = machine.SelectedIndex = 0;
@@ -269,16 +271,17 @@ internal sealed class Review : Form
         list.Columns.Add("Host", 78);
         list.Columns.Add("ID", 64);
         list.Columns.Add("Count", 58);
+        list.Columns.Add("Evidence", 80);
         list.Columns.Add("Last seen", 96);
         list.RetrieveVirtualItem += (s,e) => {
             if (e.ItemIndex >= rows.Count) { e.Item = new ListViewItem(""); return; }
             var r = rows[e.ItemIndex];
             e.Item = new ListViewItem(new[] { r.level, r.program, r.host, "#" + r.number, r.Count.ToString(),
-                r.when.Substring(5,11) });
+                r.score, r.when.Substring(5,11) });
             e.Item.ForeColor = r.Rank == 0 ? Color.Firebrick : r.Rank == 1 ? Color.SaddleBrown : Ink;
             e.Item.BackColor = e.ItemIndex % 2 == 0 ? Color.White : Color.FromArgb(247,250,251);
         };
-        list.Resize += (s,e) => list.Columns[1].Width = Math.Max(110, list.ClientSize.Width - 413);
+        list.Resize += (s,e) => list.Columns[1].Width = Math.Max(110, list.ClientSize.Width - 493);
         split.Panel1.Controls.Add(list);
         var detail = Column(42, 50, 0, 24, 34, 93);
         detail.BackColor = Color.White;
@@ -375,6 +378,7 @@ internal sealed class Review : Form
                      .ThenByDescending(x => x.when, StringComparer.Ordinal).ThenByDescending(x => x.number)) {
                 if (machine.SelectedIndex > 0 && machine.Text != r.host) continue;
                 if ((mode.SelectedIndex == 4) != (r.repeats > 0)) continue;
+                if ((mode.SelectedIndex == 5) != (r.separate > 0)) continue;
                 if (mode.SelectedIndex == 0 && !r.Pending || mode.SelectedIndex == 1 && !r.proposal ||
                     mode.SelectedIndex == 2 && (r.Pending || r.status == "monitor")) continue;
                 if (family != null && family != r.family) continue;
@@ -386,17 +390,22 @@ internal sealed class Review : Form
                     continue;
                 }
                 groups[r.group] = r;
-                r.Count = Math.Max(1, r.repeats);
+                r.Count = Math.Max(1, Math.Max(r.repeats, r.separate));
                 rows.Add(r);
             }
             list.VirtualListSize = rows.Count;
             int matches = pages.Values.Sum(p => p.items.Count(r => r.repeats > 0));
             repeatView.Text = mode.SelectedIndex == 4 ? "Back to inbox" : "Repeat review (" + matches + ")";
-            grouped.Enabled = mode.SelectedIndex != 4;
+            grouped.Enabled = mode.SelectedIndex < 4;
+            list.Columns[4].Text = mode.SelectedIndex >= 4 ? "Runs" : "Count";
             count.Text = rows.Count == n ? n + " findings" : rows.Count + " rows  /  " + n + " occurrences";
             if (mode.SelectedIndex == 4) {
                 count.Text = n + " groups  /  " + rows.Count(x => x.actions.Contains("batch")) + " ready";
-                if (n == 0) summary.Text = "Only routine matches with complete evidence appear here.";
+                if (n == 0) summary.Text = "Choose Individual only to see why other groups need review.";
+            }
+            if (mode.SelectedIndex == 5) {
+                count.Text = n + " groups for individual review";
+                summary.Text = "Select a group to inspect the evidence and missing checks.";
             }
             if (n == 0) title.Text = mode.SelectedIndex == 4 ? "No eligible repeats" : "No matching items";
         } finally {
@@ -418,6 +427,7 @@ internal sealed class Review : Form
         if (family == null) related.Text = r.related > 1 ? "Show related (" + r.related + ")" : "Show related";
         title.Text = r.program + "   /   " + r.host + " #" + r.number;
         summary.Text = (r.Count > 1 ? "Latest of " + r.Count + " occurrences. " : "") + r.signals;
+        if (r.separate > 0) summary.Text = r.separate + " distinct runs. Individual review only.";
         if (r.repeats > 0) {
             summary.Text = (r.actions.Contains("batch") ? "Review " + r.repeats + " matches. " :
                             "Review the first example individually. ") + r.signals;
@@ -439,7 +449,7 @@ internal sealed class Review : Form
         Reply result = await worker.Call(host, "refresh");
         busy.Remove(host);
         if (IsDisposed) return;
-        if (result.disabled || result.error != null || result.items == null || result.items.Length > 1080) {
+        if (result.disabled || result.error != null || result.items == null || result.items.Length > 1160) {
             pages.Remove(host);
             health[host].Text = host + (result.disabled ? "    Not configured" : "    Unavailable. Refresh to retry.");
         } else {
@@ -576,7 +586,7 @@ internal sealed class Review : Form
             if (!pages.ContainsKey("Windows") || pages["Windows"].items.Length == 0)
                 throw new InvalidOperationException();
             mode.SelectedIndex = 3;
-            int total = pages.Values.Sum(p => p.items.Count(r => r.repeats == 0));
+            int total = pages.Values.Sum(p => p.items.Count(r => r.repeats == 0 && r.separate == 0));
             int groups = rows.Count;
             if (groups == 0 || rows.Sum(x => x.Count) != total) throw new InvalidOperationException();
             var one = rows[0];

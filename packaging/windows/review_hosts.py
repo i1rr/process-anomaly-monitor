@@ -156,7 +156,8 @@ def summarize(report, now):
     flagged.sort(key=order)
     active.sort(key=lambda pair: (pair[0]["status"] not in ("open", "investigate", "monitor"), order(pair[0])))
     summary = {k: health.get(k) for k in ("running", "time", "progress", "visible", "limited", "pending",
-                                          "network_visible", "file_identity_visible", "io_visible")}
+                                          "network_visible", "file_identity_visible", "io_visible",
+                                          "isolated", "docker", "scoped_network")}
     summary.update(warnings=warnings, counts=dict(counts), observed_24h=observed or dict(counts),
                    outstanding=dict(outstanding),
                    suggestions=suggested, reviewed=reviewed, deferred=deferred,
@@ -202,6 +203,9 @@ def card(name, summary, rows):
                    f'{totals.get("suspicious", 0)} suspicious · {totals.get("review", 0)} review</div>')
     out.append(f'<small>File IDs {safe(summary["file_identity_visible"])} · '
                f'Socket owners {safe(summary["network_visible"])} · I/O {safe(summary["io_visible"])}</small>')
+    if summary.get("isolated"):
+        out.append(f'<small>Isolated socket owners {safe(summary["scoped_network"])}/{safe(summary["isolated"])}'
+                   f' · Docker processes {safe(summary["docker"])}</small>')
     if summary["warnings"]:
         out.append('<p class="warn">' + ' · '.join(map(safe, summary["warnings"])) + '</p>')
     if not rows:
