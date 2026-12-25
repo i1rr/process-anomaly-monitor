@@ -78,6 +78,8 @@ aside.warn{border-color:#c47618;background:#fff0d5;color:#6a3900}
 section{display:grid;grid-template-columns:repeat(auto-fit,minmax(138px,1fr))}
 section div,article{background:white;border:1px solid #d9e2e6;border-radius:10px;padding:16px 18px}
 section strong{font-size:26px;display:block;font-variant-numeric:tabular-nums}
+.sources{margin:15px 0 0;display:flex;flex-wrap:wrap;gap:6px 20px;font-size:14px;color:#405f71}
+.sources b{color:#172c39;font-variant-numeric:tabular-nums}
 article{margin-bottom:10px;overflow-wrap:anywhere}article b{font-size:16px}
 .tag{display:inline-block;padding:3px 8px;background:#eaf1f7;color:#294d69;border-radius:5px;margin-right:10px}
 .high{background:#fde7e4;color:#a92f27}.suspicious{background:#fff0d5;color:#834005}
@@ -113,7 +115,17 @@ def render(db, limit=100, minimum="info", now=None):
                           ("Skipped", s.get("skipped", 0)), ("High · 24 h", urgent),
                           ("Pending sends", s["pending"])):
         lines.append(f'<div><small>{title}</small><strong>{safe(number)}</strong></div>')
-    lines.append('</section><details><summary>Coverage and delivery</summary><pre>' +
+    lines.append('</section>')
+    if s.get("visible"):
+        lines.append('<div class="sources">')
+        for name, key in (("File IDs", "file_identity_visible"), ("Socket owners", "network_visible"),
+                          ("Handles or FDs", "handles_visible"), ("I/O counters", "io_visible")):
+            if key in s:
+                lines.append(f'<span>{name} <b>{safe(s[key])}/{safe(s["visible"])}</b></span>')
+        if s.get("tcp_listeners") is not None:
+            lines.append(f'<span>TCP listeners <b>{safe(s["tcp_listeners"])}</b></span>')
+        lines.append('</div>')
+    lines.append('<details><summary>Coverage and delivery</summary><pre>' +
                  safe(json.dumps(s, indent=2, sort_keys=True)) + '</pre></details>')
     lines.append('<h2>Recent incidents</h2>')
     count = 0
