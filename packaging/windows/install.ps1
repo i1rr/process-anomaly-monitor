@@ -54,16 +54,41 @@ function Assert-PlainTree([string]$Path) {
 
 function Test-Package([string]$Root) {
     Assert-LocalPath $Root
-    foreach ($leaf in 'VERSION', 'monitor-service.exe', 'process-anomaly-monitor.exe', 'python\python.exe',
+    foreach ($leaf in 'SHA256SUMS', 'VERSION', 'monitor-service.exe', 'process-anomaly-monitor.exe', 'python\python.exe',
                        'scripts\agent.py', 'scripts\detector.py', 'scripts\monitor.py', 'scripts\ledger.py',
                        'scripts\runtime.py', 'scripts\routes.py', 'scripts\reports.py', 'scripts\os_events.py',
-                       'scripts\notify.py') {
+                       'scripts\notify.py', 'scripts\witness.py') {
         $path = Join-Path $Root $leaf
         Assert-LocalPath $path
         if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Incomplete package, missing $leaf." }
     }
     Assert-PlainTree (Join-Path $Root 'python')
     Assert-PlainTree (Join-Path $Root 'scripts')
+    # The outer archive must still be authenticated independently. Refuse
+    # unlisted files in import paths, missing dependencies and copy errors.
+    $expected = @{}
+    foreach ($line in [IO.File]::ReadLines((Join-Path $Root 'SHA256SUMS'))) {
+        if ($line -notmatch '^([0-9a-f]{64})  (.+)$') { throw 'Malformed checksum manifest.' }
+        $part = $Matches[2]
+        $digest = $Matches[1]
+        if ($part -notmatch '^(?:VERSION|monitor-service\.exe|process-anomaly-monitor\.exe|(?:scripts|python)/[\w.-]+)$') {
+            continue
+        }
+        if ($expected.ContainsKey($part)) { throw 'Duplicate checksum entry.' }
+        $expected[$part] = $digest
+    }
+    $runtimeFiles = @('VERSION', 'monitor-service.exe', 'process-anomaly-monitor.exe')
+    foreach ($directory in 'python', 'scripts') {
+        foreach ($item in Get-ChildItem -LiteralPath (Join-Path $Root $directory) -Force) {
+            if ($item.PSIsContainer) { throw 'Unexpected directory in the interpreter or scripts.' }
+            $runtimeFiles += "$directory/$($item.Name)"
+        }
+    }
+    if ($runtimeFiles.Count -ne $expected.Count) { throw 'Unexpected number of runtime files.' }
+    foreach ($part in $runtimeFiles) {
+        $actual = Get-FileHash -LiteralPath (Join-Path $Root $part) -Algorithm SHA256
+        if ($actual.Hash -ne $expected[$part]) { throw "Checksum mismatch for $part." }
+    }
     $version = [IO.File]::ReadAllText((Join-Path $Root 'VERSION')).Trim()
     if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.-]+)?$') { throw 'Invalid package VERSION.' }
     return $version
@@ -162,6 +187,17 @@ function Copy-MonitorPackage([string]$Slot, [string]$Previous) {
         Assert-LocalPath $settings
         $file = Get-Item -LiteralPath $settings -Force
         if ($file.PSIsContainer -or $file.Length -gt 16384) { throw 'Invalid routes file.' }
+        $security = Get-Acl -LiteralPath $file.FullName
+        $trusted = @($admins.Value, $system.Value, $principal.Identity.User.Value)
+        if ($security.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -notin $trusted) {
+            throw 'An administrator or SYSTEM must own the routing file.'
+        }
+        foreach ($rule in $security.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {
+            if ($rule.AccessControlType -eq 'Allow' -and $rule.IdentityReference.Value -notin $trusted -and
+                    $rule.IdentityReference.Value -ne $serviceSid.Value) {
+                throw 'Use a private routing file accessible only to the operator, SYSTEM, administrators and monitor.'
+            }
+        }
         $routeBytes = [IO.File]::ReadAllBytes($file.FullName)
     }
     $enableEvents = $Events.IsPresent
@@ -170,7 +206,7 @@ function Copy-MonitorPackage([string]$Slot, [string]$Previous) {
     }
     Remove-MonitorRuntime $Slot
     $null = [IO.Directory]::CreateDirectory($Slot)
-    foreach ($leaf in 'VERSION', 'monitor-service.exe', 'process-anomaly-monitor.exe', 'scripts', 'python') {
+    foreach ($leaf in 'SHA256SUMS', 'VERSION', 'monitor-service.exe', 'process-anomaly-monitor.exe', 'scripts', 'python') {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot $leaf) -Destination $Slot -Recurse -Force
     }
     $null = Test-Package $Slot
