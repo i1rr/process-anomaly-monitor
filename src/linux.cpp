@@ -450,6 +450,17 @@ Snapshot read_proc(const fs::path& root, std::uint64_t ticks_per_second) {
         const bool isolated = docker || net != network.current_ns || pidns != host_pid || mnt != host_mnt;
         p->isolation = !scoped ? "unknown" : !isolated ? "host" :
             (docker ? "docker " : "isolated ") + pidns + " " + mnt + " " + net;
+        // A bounded, static system unit name only. Avoid user slices,
+        // templated instances, container IDs and command lines.
+        constexpr View prefix = "0::/system.slice/";
+        if (scoped && !isolated && group.substr(0, prefix.size()) == prefix) {
+            auto unit = group.substr(prefix.size());
+            if (!unit.empty() && unit.back() == '\n') unit.remove_suffix(1);
+            constexpr View alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-";
+            if (unit.size() > 8 && unit.size() <= 80 && unit.substr(unit.size() - 8) == ".service" &&
+                unit.find_first_not_of(alphabet) == View::npos)
+                p->service = std::string(unit);
+        }
         const Mounts* allowed = &local;
         if (root == "/proc" && scoped && mnt != host_mnt && (docker || pidns != host_pid) &&
             (mounts.contains(mnt) || mounts.size() < 32)) {

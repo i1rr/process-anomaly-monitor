@@ -147,3 +147,28 @@ def recheck(root, event):
             seen[path] = measure(path)
         if seen[path] != (event["context"][key], files[path]["sha256"]):
             raise ValueError("package file changed, verify files again")
+
+
+def job_receipts(db, now):
+    """Optional locally supplied job evidence. Never interpreted as policy."""
+    root = Path(db.execute("PRAGMA database_list").fetchone()[2]).parent
+    try:
+        private_dir(root)
+        rows = decode(read_private(root / "job-receipts.json", 65536).decode("utf-8"))
+        if not isinstance(rows, list) or len(rows) > 128:
+            return {}
+        result = {}
+        for row in rows:
+            if (not isinstance(row, dict) or set(row) != {"run", "scope", "observed", "label"}
+                    or not all(isinstance(row[k], str) and re.fullmatch("[a-f0-9]{64}", row[k])
+                               for k in ("run", "scope"))
+                    or type(row["observed"]) is not int or not isinstance(row["label"], str)
+                    or not re.fullmatch("[a-zA-Z0-9][a-zA-Z0-9 ._-]{0,63}", row["label"])):
+                return {}
+            key = (row["run"], row["scope"])
+            if key in result:
+                return {}
+            result[key] = row
+        return {k: v for k, v in result.items() if 0 <= now - v["observed"] <= 7 * DAY}
+    except (ValueError, OSError, RecursionError, OverflowError):
+        return {}

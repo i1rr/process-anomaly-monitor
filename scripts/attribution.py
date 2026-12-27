@@ -1,5 +1,6 @@
 """Local shell launch evidence from one snapshot. No argv, environment or command text."""
 from collections import defaultdict
+import re
 
 from detector import image, parent_image
 
@@ -23,6 +24,13 @@ def launches(events, frame, processes):
         parent = processes.get(shell["ppid"])
         chain = {"commands": [], "unresolved": 0, "launcher_pid": None,
                  "lifetime": platform == "windows" or bool(frame.get("boot_id"))}
+        # Linux can expose the script basename in comm. It is mutable and
+        # never proves which script ran. Never inspect argv or script contents.
+        if platform == "linux" and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,56}\.(?:sh|bash)",
+                                                shell.get("name") or ""):
+            chain["script_hint"] = shell["name"]
+        if platform == "linux" and shell.get("service"):
+            chain["service"] = shell["service"]
         if parent and parent_image(shell, processes, platform) and parent["path"]:
             chain["launcher_pid"] = parent["pid"]
         # IDs and paths are observations, not proofs of argv or of intent.
@@ -39,10 +47,27 @@ def launches(events, frame, processes):
                 chain["unresolved"] += 1
                 continue
             chain["commands"].append(dict(image=path, file_id=p["file_id"], pid=p["pid"],
-                                           start=p["start"]))
+                                           start=p["start"], privilege=p.get("privilege"),
+                                           user=p.get("account") or p.get("euid"),
+                                           sockets=socket_state(p)))
         chain["commands"].sort(key=lambda x: (x["start"], x["pid"]))
         result[pid] = chain
     return result
+
+
+def socket_state(process):
+    if process.get("listeners") or process.get("peers"):
+        return "observed"
+    if process.get("listeners") is None or process.get("peers") is None:
+        return "unknown"
+    return "empty"
+
+
+def command_context(launch):
+    """No PID in the display context. Keep risk transitions distinct."""
+    return ["command-v2", launch["unresolved"], launch.get("script_hint"), launch.get("service"),
+            [[p["image"], p["file_id"], p.get("user"), p.get("privilege"), p.get("sockets")]
+             for p in launch["commands"]]]
 
 
 def command_label(event):
@@ -53,6 +78,8 @@ def command_label(event):
         return "No launch sample"
     commands = chain["commands"]
     names = [p["image"].rsplit("/", 1)[-1][:64] for p in commands]
+    if chain.get("script_hint"):
+        names.insert(0, "Hint " + chain["script_hint"])
     if chain["unresolved"]:
         names.append("incomplete")
     return ", ".join(names) if names else "No command observed"

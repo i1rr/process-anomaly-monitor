@@ -27,7 +27,7 @@ FIELDS = {"pid", "ppid", "name", "path", "start", "cpu_us", "euid"}
 GAUGES = ("rss_bytes", "threads", "handles")
 COUNTERS = ("cpu_us", "read_bytes", "write_bytes")
 ENDPOINTS = ("listeners", "peers")
-EXTRA = {*GAUGES, *COUNTERS, "account", "file_id", "privilege", "isolation", *ENDPOINTS}
+EXTRA = {*GAUGES, *COUNTERS, "account", "file_id", "privilege", "isolation", "service", *ENDPOINTS}
 HEADERS = {"time_ms", "processes", "platform", "skipped", "version", "seq", "boot_id",
            "net_limited", "truncated", "tcp_listeners"}
 MIB = 1024 * 1024
@@ -92,6 +92,8 @@ def validate(frame):
                 or any(p.get(k) is not None and not counter(p[k])
                        for k in ("start", "euid", *COUNTERS, *GAUGES))
                 or not text(p["path"], 32768, empty=True) or not text(p["name"], 1024, empty=True)
+                or ("service" in p and (frame["platform"] != "linux" or p.get("isolation") != "host"
+                                        or not text(p["service"], 80) or not p["service"].endswith(".service")))
                 or any(p.get(k) is not None and not text(p[k], 256) for k in ("account", "file_id", "privilege", "isolation"))
                 or any(p.get(k) is not None and (not isinstance(p[k], list) or len(p[k]) > 64
                        or not all(text(x, 96) for x in p[k])) for k in ENDPOINTS)):
@@ -685,6 +687,17 @@ class Detector:
                 evidence["file_id"] = p["file_id"]
             reasons = list(dict.fromkeys(basic + reasons))
             network_changes(network, profile, reasons, evidence)
+            if "peers" in evidence:
+                # Keep ports as examples for the same three addresses. Ephemeral
+                # ports must not split identities or imply connection direction.
+                examples = evidence["peers"]["new"]
+                ports = [set() for _ in examples]
+                for peer in p.get("peers") or ():
+                    address, _, port = peer.rpartition(":")
+                    if (address in examples and port.isascii() and port.isdecimal()
+                            and 1 <= len(port) <= 5 and 0 < int(port) <= 65535):
+                        ports[examples.index(address)].add(int(port))
+                evidence["peers"]["sample_ports"] = [sorted(values)[:3] for values in ports]
             if key in batches and identity is not None and identity not in self.previous:
                 rule, evidence["launches"] = batches.pop(key)
                 reasons.append(rule)

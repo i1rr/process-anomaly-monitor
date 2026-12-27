@@ -9,6 +9,7 @@ import socket
 import threading
 import time
 
+from attribution import command_context
 from detector import Detector, HIGH, image, reasons_for, short_label
 from ledger import Ledger, get, identity, MAX_BATCH, single_writer
 from monitor import SnapshotTimeout, command, snapshots
@@ -273,6 +274,8 @@ class Service:
                     launch = event.get("launch")
                     if (launch and previous[2] and not launch["unresolved"]
                             and launch["launcher_pid"] == previous[2]["launcher_pid"]
+                            and launch.get("service") == previous[2].get("service")
+                            and launch.get("script_hint") == previous[2].get("script_hint")
                             and all(p in previous[2]["commands"] for p in launch["commands"])):
                         event["launch"] = previous[2]
                     else:
@@ -284,8 +287,7 @@ class Service:
                 current[run] = (mark, episode, event.get("launch"))
                 if event.get("launch"):
                     launch = event["launch"]
-                    event["scope"] = digest([event["scope"], "command-v1", launch["unresolved"],
-                                             [[p["image"], p["file_id"]] for p in launch["commands"]]])
+                    event["scope"] = digest([event["scope"], command_context(launch)])
         self.episodes = current
         revision = get(self.log.db, "review_revision", 0)
         ready = complete and bool(self.detector.base["samples"])

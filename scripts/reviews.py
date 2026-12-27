@@ -247,6 +247,12 @@ def evaluate(db, row, now, state, revision, cache, issued=None):
         info["commands"] = [provenance.evidence(cache["catalog"], {
             "image": child["image"], "context": {"file_id": child["file_id"]}})["image"]
             for child in event["launch"]["commands"]]
+        if "jobs" not in cache:
+            cache["jobs"] = provenance.job_receipts(db, now)
+        job = cache["jobs"].get((event.get("run"), scope))
+        if (job and abs(job["observed"] - row["first"]) <= 15 and not event.get("details_truncated")
+                and event["launch"].get("lifetime") and event["launch"].get("launcher_pid")):
+            info["job"] = job["label"]
     if scope not in cache:
         cache[scope] = (policy_for(db, scope), pattern(db, scope, now))
     policy, learned = cache[scope]
@@ -310,7 +316,8 @@ def evaluate(db, row, now, state, revision, cache, issued=None):
     issued = now if issued is None else issued
     stable = {k: v for k, v in event.items() if k not in ("observed_at", "count")}
     info["token"] = str(issued) + "." + digest([issued, get(db, "stream"), revision, number, row["first"],
-                                                stable, actions, info["files"], info.get("preview"), state.get("review_policy")])
+                                                stable, actions, info["files"], info.get("commands"), info.get("job"),
+                                                info.get("preview"), state.get("review_policy")])
     return info
 
 

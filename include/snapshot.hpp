@@ -31,6 +31,7 @@ struct Process {
     std::optional<std::string> privilege;
     std::optional<std::string> file_id;
     std::optional<std::string> isolation;
+    std::optional<std::string> service;
     Endpoints listeners;
     Endpoints peers;
 };

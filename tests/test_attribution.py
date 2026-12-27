@@ -67,6 +67,34 @@ class Attribution(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate(data)
 
+    def test_unit_script_and_command_risk_change(self):
+        a = sample()
+        a["processes"][1].update(name="nightly.sh", service="example.service")
+        self.service.accept(a)
+        row, = self.highs()
+        event = row["evidence"]
+        self.assertIn("nightly.sh", attribution.command_label(event))
+        self.assertIn("example.service", presentation("Host", row, True, detail=True))
+        self.assertEqual(event["launch"]["commands"][0]["sockets"], "empty")
+        b = sample(step=2)
+        b["processes"][1].update(name="nightly.sh", service="example.service")
+        b["processes"][2]["peers"] = ["tcp:203.0.113.2:443"]
+        self.service.accept(b)
+        newest, original = self.highs()
+        self.assertNotEqual(newest["evidence"]["scope"], original["evidence"]["scope"])
+        self.assertEqual(newest["evidence"]["launch"]["commands"][0]["sockets"], "observed")
+        self.assertFalse(repeat_rows(self.log.db, self.now))
+        self.assertEqual(get(self.log.db, "high_opened"), 2)
+
+    def test_changed_script_and_service_reopen(self):
+        for step, name, unit in ((1, "first.sh", "one.service"), (2, "second.sh", "one.service"),
+                                 (3, "second.sh", "two.service")):
+            a = sample(step=step)
+            a["processes"][1].update(name=name, service=unit)
+            self.service.accept(a)
+        self.assertEqual(len(self.highs()), 3)
+        self.assertEqual(len({r["evidence"]["scope"] for r in self.highs()}), 3)
+
     def test_missing_and_ambiguous_links(self):
         for change in ({"start": None}, {"start": 3}, {"start": 10}, {"file_id": None},
                        {"path": ""}, {"isolation": "docker other"}, {"path": "/" + "a"*280}):

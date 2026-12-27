@@ -6,7 +6,7 @@ import re
 import subprocess
 import sys
 
-BLOCKED = {"routes.json", "review.json", "advisor.json", "baseline.json", "approval.json",
+BLOCKED = {"job-receipts.json", "packages.json", "verification.json", "routes.json", "review.json", "advisor.json", "baseline.json", "approval.json",
            "candidate.json", "previous.json", "previous-approval.json", "report.html", "summary.json",
            "initial-inventory.json", "id_ed25519", "id_rsa", "known_hosts", "cmakecache.txt"}
 SUFFIXES = (".env", ".pem", ".pfx", ".p12", ".key", ".jsonl", ".bundle", ".log", ".dmp", ".exe",

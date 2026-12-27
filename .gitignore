@@ -82,3 +82,6 @@ initial-inventory.json
 /.vs/
 /.idea/
 /.vscode/
+job-receipts.json
+packages.json
+verification.json
