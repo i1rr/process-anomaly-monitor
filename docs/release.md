@@ -31,7 +31,7 @@ The procedure is repeatable. Archive ordering and timestamps are normalized. Com
 ## Verify a download
 
 1. Verify the run's repository, commit, event, checks and artifact digest on GitHub. Compare the **outer ZIP** digest with GitHub's artifact digest. Extract into a private, empty directory.
-2. Check the **inner archive** against its .sha256 file and the digest in the successful job log. An adjacent checksum detects damage but does not authenticate an untrusted publisher. This candidate is unsigned.
+2. Check the **inner archive** against its .sha256 file and the digest in the successful job log. An adjacent checksum detects damage but does not authenticate an untrusted publisher. Verify GitHub build provenance for the exact archive and source commit as described below. The executables do not have a project Authenticode signature.
 3. Extract only the verified archive. Inspect SHA256SUMS and sbom.cdx.json. The manifest covers package members except itself. It contains no private state. Restrict write access throughout extraction and installation.
 
 ~~~sh
@@ -52,6 +52,18 @@ Expand-Archive -LiteralPath $zip.FullName -DestinationPath .\verified
 ~~~
 
 Use the [Linux](linux.md) or [Windows](windows.md) lifecycle instructions. Keep the previous package and a consistent private backup. Check status and advancing progress after upgrading. Restore the previous matching state as well as the runtime if a future release changes the storage schema.
+
+## Verify build provenance
+
+The main workflow's final job checks the three archive digests and signs build provenance for the extracted packages and SHA256SUMS. The stable publishing job checks these attestations again. Verify an archive before installing it. Use a trusted GitHub CLI, the actual archive path and the full successful main commit.
+
+~~~sh
+gh attestation verify "$archive" --repo i1rr/process-anomaly-monitor \
+  --signer-workflow i1rr/process-anomaly-monitor/.github/workflows/test.yml \
+  --source-ref refs/heads/main --source-digest "$commit" --deny-self-hosted-runners
+~~~
+
+A verification failure blocks promotion. Check that the workflow ran on the intended repository and commit. Signed build provenance identifies the producing workflow and content. It cannot establish detection quality or operational safety.
 
 ## Promoting a candidate
 

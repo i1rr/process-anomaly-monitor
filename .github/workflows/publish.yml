@@ -17,6 +17,7 @@ jobs:
     permissions:
       actions: read
       contents: write
+      attestations: read
     steps:
       - name: Require a new tag on current main
         env:
@@ -32,6 +33,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -I -B tools/release_assets.py
+      - name: Verify provenance from the tested main workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/verify_provenance.sh
       - name: Publish the exact tested archives once
         env:
           GH_TOKEN: ${{ github.token }}
