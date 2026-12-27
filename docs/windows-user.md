@@ -74,6 +74,8 @@ To pause, create an empty `state\pause` file and wait for the task to stop. Remo
 
 ## Combined report and daily checks
 
+Choose **Resources** to compare [resource averages](review.md#resource-averages) by machine, metric and hour. The rankings use UTC across hosts. They reuse the most recent inbox refresh. In the combined HTML report, open **Resource averages** on each host.
+
 In **Process Review**, search for a host, program, parent program, signal or incident number. Count shows occurrences grouped under the latest matching finding. Clear **Group repeats** or search to see individual rows. Choose **Show related** for a broader comparison across different accounts, files and destinations. Each decision targets one ID on one machine.
 
 The Windows agent updates `state\report.html` on its own. The reader generates `reports\index.html` and `reports\summary.json` on demand. The summary contains program basenames, reasons and counts. Treat both files as private. Report times use the PC's local time. A host that cannot be reached gets an unavailable card. One unreachable host does not block the other report. The reader returns 0 for a completed refresh, 3 for partial availability and 1 for an unhandled failure. Inspect health flags even after a successful refresh.

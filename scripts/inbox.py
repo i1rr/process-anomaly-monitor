@@ -7,6 +7,7 @@ import sys
 import time
 
 import advisor
+import usage
 from attribution import command_label
 from ledger import connect, decode, encode, entries
 from reports import describe, inspect, stamp
@@ -171,7 +172,7 @@ def presentation(host, row, writable, *, detail=False):
     return "\r\n".join(lines)
 
 
-def list_local(root, limit=1000, number=None, *, include_repeats=False):
+def list_local(root, limit=1000, number=None, *, include_repeats=False, include_resources=False):
     with closing(connect(root, readonly=True)) as db:
         db.execute("BEGIN")
         health = inspect(db)
@@ -182,6 +183,7 @@ def list_local(root, limit=1000, number=None, *, include_repeats=False):
             rows = list(entries(db, limit, priority_since=health["report_time"]-86400))
         repeats = repeat_rows(db, health["report_time"]) if include_repeats else []
         return dict(health=health, incidents=annotate(db, rows, health["report_time"]), history=history(db),
+                    resources=usage.rankings(db, health["report_time"]) if include_resources else {},
                     repeats=repeats, separate=incomplete_rows(db, health["report_time"], repeats) if include_repeats else [])
 
 
@@ -197,6 +199,7 @@ class Inbox:
         self.confirm = None
         self.batch = None
         messages, items, log = [], [], []
+        resources, limited = [], False
         for host, (fetch, submit) in self.sources.items():
             try:
                 report = fetch()
@@ -234,6 +237,10 @@ class Inbox:
                            f"r{int(d['rev'])}  {quoted(d['action'])}  {quoted(d['reason'])}"
                            for d in report.get("history", [])[:50]]
                 messages.append(message)
+                stats = report.get("resources")
+                if isinstance(stats, dict):
+                    resources.extend(usage.display(stats))
+                    limited |= stats.get("limited") is True
                 log.extend(records)
                 for item, row in zip(page, rows):
                     self.items[item["key"]] = (host, health, row, item)
@@ -244,7 +251,7 @@ class Inbox:
         items.sort(key=lambda x: (-self.items[x["key"]][2]["last"], -x["number"]))
         items.sort(key=lambda x: (x["status"] not in (*OPEN, "monitor"), ORDER.index(x["level"])))
         return dict(items=items, messages=messages, history="\r\n".join(sorted(log, reverse=True)),
-                    ai=self.path.is_file())
+                    resources=resources, limited=limited, ai=self.path.is_file())
 
     def handle(self, req, peers=()):
         if req == {"op": "refresh"}:

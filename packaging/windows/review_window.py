@@ -41,7 +41,8 @@ def remote_decision(alias, request):
 
 def sources(config):
     state = ROOT / "state"
-    hosts = {"Windows": (lambda: list_local(state, include_repeats=True), lambda request: decide(state, request))}
+    hosts = {"Windows": (lambda: list_local(state, include_repeats=True, include_resources=True),
+                         lambda request: decide(state, request))}
     alias = config.get("ssh")
     if alias:
         submit = None

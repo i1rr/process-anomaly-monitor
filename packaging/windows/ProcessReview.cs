@@ -37,8 +37,20 @@ internal sealed class Finding
     public int Rank { get { return level == "high" ? 0 : level == "suspicious" ? 1 : level == "review" ? 2 : 3; } }
 }
 
+internal sealed class ResourceRow
+{
+    public int hour { get; set; }
+    public int rank { get; set; }
+    public string metric { get; set; }
+    public string program { get; set; }
+    public string value { get; set; }
+    public string observed { get; set; }
+}
+
 internal sealed class Reply
 {
+    public ResourceRow[] resources { get; set; }
+    public bool limited { get; set; }
     public int seq { get; set; }
     public bool disabled { get; set; }
     public string error { get; set; }
@@ -179,7 +191,12 @@ internal sealed class Review : Form
 
     static Label TextLabel(string text, float size, Color color)
     {
-        return new Label { Text = text, Font = new Font("Segoe UI", size, size >= 13 ? FontStyle.Bold : FontStyle.Regular),
+        return TextLabel(text, new Font("Segoe UI", size, size >= 13 ? FontStyle.Bold : FontStyle.Regular), color);
+    }
+
+    static Label TextLabel(string text, Font font, Color color)
+    {
+        return new Label { Text = text, Font = font,
             ForeColor = color, UseMnemonic = false, AutoEllipsis = true,
             TextAlign = ContentAlignment.MiddleLeft, Dock = DockStyle.Fill };
     }
@@ -227,12 +244,14 @@ internal sealed class Review : Form
         Controls.Add(main);
         var heading = TextLabel("Process Review", 18, Ink);
         heading.Dock = DockStyle.None;
-        heading.Size = new Size(235, 40);
+        heading.Size = new Size(211, 40);
         var reload = MakeButton("Refresh");
         var showHistory = MakeButton("History");
+        var resources = MakeButton("Resources");
+        resources.Click += (s,e) => ShowResources();
         count.Dock = DockStyle.None;
-        count.Size = new Size(350, 38);
-        main.Controls.Add(Flow(heading, count, reload, showHistory, repeatView), 0, 0);
+        count.Size = new Size(288, 38);
+        main.Controls.Add(Flow(heading, count, reload, resources, showHistory, repeatView), 0, 0);
         for (int i = 0; i < 2; i++) {
             health[Hosts[i]] = TextLabel(Hosts[i] + "    Loading...", 9.5f, Muted);
             main.Controls.Add(health[Hosts[i]], 0, i+1);
@@ -347,6 +366,91 @@ internal sealed class Review : Form
         FormClosing += (s,e) => { if (saving && !smoke) e.Cancel = true; };
         FormClosed += (s,e) => { debounce.Dispose(); selection.Dispose(); if (worker != null) worker.Dispose(); };
     }
+    void ShowResources()
+    {
+        using (var dialog = new Form { Text = "Resource averages", StartPosition = FormStartPosition.CenterParent,
+                ClientSize = new Size(865, 595), MinimumSize = new Size(730, 460), ShowInTaskbar = false,
+                AutoScaleMode = AutoScaleMode.Dpi, Font = Font, ForeColor = Ink, BackColor = Paper, Padding = new Padding(16) }) {
+            var layout = Column(42, 44, 0, 66, 40);
+            dialog.Controls.Add(layout);
+            layout.Controls.Add(TextLabel("Top programs by resource", title.Font, Ink), 0, 0);
+            var host = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 125, AccessibleName = "Host" };
+            var metric = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 142, AccessibleName = "Resource" };
+            var period = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 260, AccessibleName = "Time period" };
+            host.Items.AddRange(new object[] { "Both hosts", "Windows", "Linux" });
+            host.SelectedIndex = machine.SelectedIndex;
+            metric.Items.AddRange(new object[] { "All resources", "CPU", "Memory", "Read", "Write" });
+            metric.SelectedIndex = 0;
+            period.Items.Add("Current hour + previous 23");
+            period.Items.Add("Hourly leaders · 7 days (UTC)");
+            for (int h = 0; h < 24; h++) period.Items.Add(String.Format("{0:00}:00–{0:00}:59 UTC · 7 days", h));
+            period.SelectedIndex = 0;
+            layout.Controls.Add(Flow(host, metric, period), 0, 1);
+            var table = new ListView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true,
+                BorderStyle = BorderStyle.None, HeaderStyle = ColumnHeaderStyle.Nonclickable,
+                AccessibleName = "Average use over observed time", ShowItemToolTips = true };
+            table.Columns.Add("Host", 86);
+            table.Columns.Add("UTC", 70);
+            table.Columns.Add("Resource", 94);
+            table.Columns.Add("#", 38);
+            table.Columns.Add("Program", 255);
+            table.Columns.Add("Average", 128, HorizontalAlignment.Right);
+            table.Columns.Add("Observed", 100, HorizontalAlignment.Right);
+            table.Resize += (s,e) => table.Columns[4].Width = Math.Max(135, table.ClientSize.Width - 540);
+            layout.Controls.Add(table, 0, 2);
+            var caption = TextLabel("", feedback.Font, Muted);
+            layout.Controls.Add(caption, 0, 3);
+            var close = MakeButton("Close");
+            close.DialogResult = DialogResult.Cancel;
+            dialog.CancelButton = close;
+            layout.Controls.Add(Flow(close), 0, 4);
+            Action populate = () => {
+                table.BeginUpdate();
+                table.Items.Clear();
+                bool limited = false;
+                foreach (var name in Hosts) {
+                    Reply page;
+                    if (host.SelectedIndex > 0 && name != host.Text) continue;
+                    if (!pages.TryGetValue(name, out page) || page.resources == null) continue;
+                    limited |= page.limited;
+                    foreach (var row in page.resources) {
+                        if (metric.SelectedIndex > 0 && metric.Text != row.metric) continue;
+                        if (period.SelectedIndex == 0 && row.hour != -1) continue;
+                        if (period.SelectedIndex == 1 && (row.hour < 0 || row.rank != 1)) continue;
+                        if (period.SelectedIndex >= 2 && row.hour != period.SelectedIndex - 2) continue;
+                        var item = new ListViewItem(new[] { name, row.hour < 0 ? "All" : row.hour.ToString("00") + ":00",
+                            row.metric, row.rank.ToString(), row.program, row.value, row.observed });
+                        item.ToolTipText = row.program;
+                        item.ForeColor = row.rank == 1 ? Teal : Ink;
+                        item.BackColor = table.Items.Count % 2 == 0 ? Color.White : Paper;
+                        table.Items.Add(item);
+                    }
+                }
+                table.EndUpdate();
+                caption.Text = (table.Items.Count == 0 ? "No positive measurements for this selection. " :
+                    "Averages use observed time only. Concurrent processes are summed. ") +
+                    (limited ? "Tracking limits reached. " : "") +
+                    "100% CPU = one core. Resident memory may count shared pages twice. " +
+                    "I/O can include non-disk traffic. GPU unavailable. Close and refresh for new data.";
+            };
+            host.SelectedIndexChanged += (s,e) => populate();
+            metric.SelectedIndexChanged += (s,e) => populate();
+            period.SelectedIndexChanged += (s,e) => populate();
+            populate();
+            if (smoke) {
+                int recent = table.Items.Count;
+                period.SelectedIndex = 1;
+                int hourly = table.Items.Count;
+                metric.SelectedIndex = 1;
+                period.SelectedIndex = 2;
+                using (var output = new StreamWriter(Console.OpenStandardOutput()))
+                    output.WriteLine("Resource ranks {0}, hourly leaders {1}", recent, hourly);
+                return;
+            }
+            dialog.ShowDialog(this);
+        }
+    }
+
     void ClearDetail()
     {
         generation++;
@@ -585,6 +689,7 @@ internal sealed class Review : Form
             worker = new Worker(smoke);
             await RefreshAll();
             if (!smoke) return;
+            ShowResources();
             if (!pages.ContainsKey("Windows") || pages["Windows"].items.Length == 0)
                 throw new InvalidOperationException();
             mode.SelectedIndex = 3;

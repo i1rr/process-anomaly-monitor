@@ -1,5 +1,15 @@
 # Review activity
 
+## Resource averages
+
+Choose **Resources** in Process Review or expand **Resource averages** in the private HTML report. Each host ranks up to five programs per metric, including programs with no findings. The default covers the current UTC hour and the preceding 23 clock hours. In Process Review choose **Hourly leaders** to scan for a recurring workload, then select an hour for its top five across up to seven days. In HTML, expand the matching UTC hour. Bars show the average relative to the leader in that table.
+
+**Observed** is the time with usable measurements for that program and metric. A brief job can rank above a long-running program. Concurrent instances of the same normalized executable are summed before averaging, with each interval weighted by its length. A program's absence adds no time. Zero readings count toward the average, but programs averaging zero are omitted. A core at full load is 100% CPU. Resident memory can count shared pages multiple times. Windows read and write rates can include non-disk traffic. Neither collector measures GPU use.
+
+The agent reuses the regular snapshots and saves totals about once a minute and at clean shutdown. Refresh the inbox or reload the generated report to see updates. History starts with the updated agent. Earlier CPU peaks remain separate. Interrupted samples, limited visibility, short runs and missing counters can hide usage. The display includes observed anomalies and has no effect on detection or review rules.
+
+The private journal keeps up to 168 hourly buckets of 512 distinct programs each. Names are limited to 64 characters. A short identifier distinguishes duplicate names in a ranking. A partial ranking warning indicates that a program exceeded the capacity or its normalized identity exceeded 512 characters. The private JSON report includes these rankings in `resources.leaders`, with `hour` set to -1 for the recent view or 0–23 for UTC hour of day. Averages use percent, bytes or bytes per second. The redacted export and `trends` omit program rankings.
+
 ## Shell launches
 
 Search **Process Review** by shell or child executable. The detail pane shows the launcher, shell and up to four direct child programs sampled together when the incident opened. The service compares file identities with available package receipts. This uses the existing process snapshot on either platform and needs no extra privileges or logging.

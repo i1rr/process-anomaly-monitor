@@ -18,6 +18,7 @@ import provenance
 from reports import publish
 from reviews import bind, digest, sample_workloads
 from routes import Delivery, config
+from usage import Usage
 
 
 class Supervisor:
@@ -111,6 +112,8 @@ class Service:
         self.verifier = None
         self.verification_failed = False
         self.next_learning = 0
+        self.usage = Usage()
+        self.resource_cache = {}
         self.last_sample = None
         self.feed_failed = False
         self.feed_gap = 0
@@ -190,15 +193,17 @@ class Service:
             self.delivery.tick(self.log, now)
             self.next_delivery = tick + 1
         if tick >= self.next_report and self.last_sample:
-            self.report_failed = not publish(self.args.state, self.log.db)
+            self.report_failed = not publish(self.args.state, self.log.db, resource_cache=self.resource_cache)
             self.next_report = tick + 60
         return False
 
     def accept(self, frame):
-        now, tick = int(time.time()), time.monotonic()
+        wall, tick = time.time(), time.monotonic()
+        now = int(wall)
         events = self.detector.process(frame)
-        offset = time.time() - tick
-        if abs(offset - self.last_clock) > 30:
+        offset = wall - tick
+        clock_change = abs(offset - self.last_clock) > 30
+        if clock_change:
             events.append({"event": "clock_change", "severity": "high"})
             self.next_health = 0
         self.last_clock = offset
@@ -295,6 +300,10 @@ class Service:
         update = {}
         if restored:
             update["collector_outage"] = None
+        # Socket visibility and alert severity do not affect resource counters.
+        if (not clock_change and now >= self.high_water and not self.offline
+                and self.detector.interval and self.detector.interval <= 3 * self.args.interval * 1000):
+            self.usage.observe(self.detector, int(wall * 1000))
         if complete and tick >= self.next_learning and self.detector.interval:
             update["workloads"] = sample_workloads(self.detector, frame, self.policy, events)
             self.next_learning = tick + 300
@@ -323,6 +332,8 @@ class Service:
         flush = []
         rollover = tick >= self.next_flush
         if rollover:
+            if self.usage.hours:
+                update["resources"] = self.usage
             self.recent.clear()
         for event in events:
             key = identity(event)
@@ -339,6 +350,9 @@ class Service:
                     self.pending[key] = dict(event, count=count + 1, observed_at=now)
         if flush or update or (rollover and self.pending):
             self.record(flush, now, update, repeats=self.pending.values() if rollover else ())
+            if "resources" in update:
+                self.usage = Usage()
+                self.resource_cache.clear()
         if rollover:
             self.pending.clear()
             self.next_flush = tick + 60
@@ -400,7 +414,7 @@ class Service:
         now = int(time.time())
         self.delivery.tick(self.log, now, stopping=True)
         self.health.update(running=False, time=now, progress=self.progress)
-        self.record(list(self.pending.values()), now, {"health": self.health})
+        self.record(list(self.pending.values()), now, {"health": self.health, "resources": self.usage})
         publish(self.args.state, self.log.db)
 
 

@@ -22,6 +22,7 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from detector import Detector, MIB, new_baseline, validate_baseline
 from ledger import Ledger, decode, encode, get, single_writer
+from usage import Usage, rankings
 
 
 def check(ok, reason):
@@ -98,6 +99,7 @@ def trained(tail):
 class Measurements:
     def __init__(self):
         self.latency = deque(maxlen=4096)
+        self.usage = Usage()
         self.rss = deque(maxlen=4096)
         self.wall_ns = self.cpu_ns = self.frames = 0
 
@@ -105,7 +107,12 @@ class Measurements:
         start = time.perf_counter_ns()
         cpu = time.process_time_ns()
         events = detector.process(decode(data))
-        store.record(events, {"checkpoint": i} if i % 12 == 0 else None, now=i * 5)
+        self.usage.observe(detector, i * 5000)
+        changes = None
+        if i % 12 == 0:
+            changes = {"checkpoint": i, "resources": self.usage}
+            self.usage = Usage()
+        store.record(events, changes, now=i * 5)
         self.cpu_ns += time.process_time_ns() - cpu
         elapsed = time.perf_counter_ns() - start
         self.wall_ns += elapsed
@@ -136,6 +143,7 @@ def steady(root, count):
             events = stats.replay(detector, store, packet(i, tail), i)
             check(not events, "unexpected alert during steady replay")
         check(get(store.db, "checkpoint") is not None, "missing SQLite checkpoint")
+        check(rankings(store.db, i * 5)["leaders"], "missing resource averages")
         result = dict(stats.report(), rows=count, growth_bytes=disk(root) - initial)
     check(result["wall_p95_ms"] < 5000, "steady replay exceeded one entire polling interval")
     return result

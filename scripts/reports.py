@@ -9,6 +9,7 @@ from attribution import command_label, display_group
 from ledger import atomic_write, entries, get
 from qualification import field_summary
 from reviews import ACTIONS, annotate, intact
+import usage
 
 CHECKS = {
     "process": "Check the executable owner, parent and recent software changes.",
@@ -105,7 +106,66 @@ def describe(row):
         "Direct commands at first observation  " + observed + ". " if observed else "") + CHECKS[key]
 
 
-STYLE = """
+RESOURCE_STYLE = """
+.usage{margin:16px 0;background:white;border:1px solid #d9e2e6;border-radius:10px;padding:10px 14px}
+.usage summary{color:#116b64;cursor:pointer;font-weight:600}
+.usage p{font-size:13px;color:#516977;margin:6px 0 12px}
+.usage .boards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:12px 22px}
+.usage table{width:100%;border-collapse:collapse;text-align:left;font-size:14px;font-variant-numeric:tabular-nums}
+.usage th,.usage td{padding:5px 2px;border-bottom:1px solid #e6edf0;overflow-wrap:anywhere}
+.usage .num{text-align:right;white-space:nowrap;padding-left:8px}
+.usage td:last-child{color:#516977;font-size:13px}
+.usage details{margin-top:8px}
+.usage .leader{display:inline-block;margin-left:12px;font-size:13px;color:#415b69;font-weight:400}
+.usage .bar{background:linear-gradient(to right,#d6f0e9 var(--share),transparent var(--share)) bottom left/100% 3px no-repeat}
+"""
+
+
+def resource_html(resources):
+    rows = usage.display(resources)
+    if not rows:
+        return ('<p class="muted">Resource averages · No activity to rank yet. '
+                'The running agent saves observed usage about once a minute.</p>')
+    periods = {}
+    for row in rows:
+        periods.setdefault(row["hour"], {}).setdefault(row["metric"], []).append(row)
+    out = ['<details class="usage"><summary>Resource averages · Top programs by hour</summary>',
+           '<p>Up to five programs per resource, averaged over observed time. '
+           'Concurrent processes are added together. 100% CPU = one logical core. '
+           'Memory is resident and can count shared pages twice. I/O may include non-disk traffic. '
+           'Gaps and missing counters can hide usage. GPU data is unavailable.</p>']
+    if resources.get("limited"):
+        out.append('<p><b>Partial rankings.</b> Some programs exceeded tracking limits.</p>')
+    first_hour = min((h for h in periods if h >= 0), default=None)
+    for hour, boards in sorted(periods.items()):
+        if hour == -1:
+            out.append('<b>Current hour and previous 23 hours</b>')
+        else:
+            if hour == first_hour:
+                out.append('<p>By time of day · Up to seven days, UTC · Expand an hour for all rankings</p>')
+            out.append(f'<details><summary>{hour:02}:00–{hour:02}:59 UTC')
+            for label, leaders in boards.items():
+                first = leaders[0]
+                out.append(f'<span class="leader">{label} · <bdi>{safe(first["program"])}</bdi> '
+                           f'{safe(first["value"])}</span>')
+            out.append('</summary>')
+        out.append('<div class="boards">')
+        for label, entries_for_metric in boards.items():
+            out.append(f'<table><thead><tr><th>{label}</th><th class="num">Average</th>'
+                       '<th class="num">Observed</th></tr></thead><tbody>')
+            for row in entries_for_metric:
+                out.append(f'<tr><td class="bar" style="--share:{row["share"]}%"><bdi>{safe(row["program"])}</bdi></td>'
+                           f'<td class="num">{safe(row["value"])}</td>'
+                           f'<td class="num">{row["observed"]}</td></tr>')
+            out.append('</tbody></table>')
+        out.append('</div>')
+        if hour >= 0:
+            out.append('</details>')
+    out.append('</details>')
+    return "".join(out)
+
+
+STYLE = RESOURCE_STYLE + """
 *{box-sizing:border-box}
 body{margin:0;background:#f3f6f8;color:#172c39;font:15px/1.55 system-ui,sans-serif}
 main{max-width:1120px;margin:0 auto;padding:32px 24px}
@@ -132,7 +192,7 @@ footer{margin-top:30px;font-size:13px;color:#516977}
 """
 
 
-def render(db, limit=100, minimum="info", now=None):
+def render(db, limit=100, minimum="info", now=None, *, resource_cache=None):
     s = inspect(db, now)
     lines = ['<!doctype html><html lang="en"><head><meta charset="utf-8">',
              '<meta http-equiv="Content-Security-Policy" content="default-src &#39;none&#39;; '
@@ -170,6 +230,14 @@ def render(db, limit=100, minimum="info", now=None):
         lines.append('</div>')
     lines.append('<details><summary>Coverage and delivery</summary><pre>' +
                  safe(json.dumps(s, indent=2, sort_keys=True)) + '</pre></details>')
+    # Incident bursts can regenerate this file many times between usage checkpoints.
+    hour = s["report_time"] // 3600
+    if resource_cache is None:
+        resource_cache = {}
+    if hour not in resource_cache:
+        resource_cache.clear()
+        resource_cache[hour] = resource_html(usage.rankings(db, s["report_time"]))
+    lines.append(resource_cache[hour])
     lines.append('<h2>Recent incidents</h2>')
     count = 0
     recent = entries(db, limit, minimum, priority_since=s["report_time"] - 86400)
@@ -211,8 +279,8 @@ def incident_html(row):
               '<pre>' + safe(json.dumps(e, indent=2, sort_keys=True)) + '</pre></details></article>']
 
 
-def publish(root, db, limit=100, minimum="info"):
-    data = render(db, limit, minimum)
+def publish(root, db, limit=100, minimum="info", *, resource_cache=None):
+    data = render(db, limit, minimum, resource_cache=resource_cache)
     try:
         atomic_write(root / "report.html", data)
     except (OSError, ValueError):

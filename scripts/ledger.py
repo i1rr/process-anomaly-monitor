@@ -13,6 +13,7 @@ import time
 
 from monitor import private_file, unique_fields
 from attribution import same_launch, shell_only
+import usage
 
 MAX_ROWS = 32768
 MAX_PENDING = 8192  # Independent quota for each destination.
@@ -296,7 +297,7 @@ class Ledger:
     def __init__(self, root, channels=()):
         from reviews import SCHEMA
         self.db = connect(root)
-        self.db.executescript(SCHEMA)
+        self.db.executescript(SCHEMA + usage.SCHEMA)
         # Upgrade the time index once. It still serves age-based expiry and
         # older readers. Keep the old index if construction fails.
         self.db.execute("CREATE INDEX IF NOT EXISTS by_time ON incident(last,id,severity)")
@@ -392,6 +393,8 @@ class Ledger:
             for k, v in (changes or {}).items():
                 if k == "workloads":
                     store_workloads(db, now, v)
+                elif k == "resources":
+                    usage.store(db, v, now)
                 elif k == "field" and "start" in v:
                     through = db.execute("SELECT coalesce(max(id),0) FROM incident").fetchone()[0]
                     put(db, k, dict(v, through=through, through_high=get(db, "high_opened", 0)))

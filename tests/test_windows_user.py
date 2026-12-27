@@ -15,8 +15,11 @@ class UserInstall(unittest.TestCase):
         from contextlib import closing
         sys.path[:0] = [str(Path(__file__).resolve().parent), str(package / "scripts")]
         from ledger import Ledger, entries
+        from detector import Detector, new_baseline
+        from usage import Usage
         from reviews import annotate, decide, history
         from test_reviews import observation, verified_sample
+        from test_robustness import snapshot
         with tempfile.TemporaryDirectory(prefix="monitor repeats ") as tmp:
             home = Path(tmp)
             runtime = home / "runtime"
@@ -31,14 +34,20 @@ class UserInstall(unittest.TestCase):
                 health = dict(time=now, running=True, review_ready=True, review_policy="policy",
                               review_session="session", visible=1, limited=0, warnings=[])
                 sample = verified_sample(state)
+                detector = Detector(new_baseline("fixture", "linux"))
+                detector.process(snapshot(0))
+                detector.process(snapshot(1, cpu_us=500000))
+                usage = Usage()
+                usage.observe(detector, (now - 1) * 1000)
                 log.record([observation(i, change=sample, parent_change=sample) for i in range(1, 5)],
-                           {"health": health}, now)
+                           {"health": health, "resources": usage}, now)
                 first = annotate(log.db, list(entries(log.db)), now)[-1]
                 decide(state, dict(id=first["id"], action="expected", reason="fixture",
                                    token=first["review"]["token"]), now)
                 result = subprocess.run([runtime / "packaging/windows/ProcessReview.exe", "--self-test"],
                                         capture_output=True, check=True, timeout=35)
                 self.assertIn(b"Repeat groups 1, ready for preview True", result.stdout)
+                self.assertIn(b"Resource ranks 2, hourly leaders 2", result.stdout)
                 self.assertEqual(len(history(log.db)), 1)
 
     def test_run_refresh_and_pause(self):

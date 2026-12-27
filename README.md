@@ -38,6 +38,7 @@ python3 -I -B scripts/agent.py run --state "$HOME/.process-anomaly-monitor"
 2. Start with inventory and fixed rules. Unfamiliar programs generate review items. The monitor never trusts observed behavior by itself.
 3. [Learn, review and approve](docs/operations.md) a candidate during a known-good period. Include normal backups, builds and other scheduled tasks. Review new images, relationships, user identities, file IDs, listeners and statistics before accepting the digest. Restart only the monitor after approval.
 4. Read high-priority findings first. Validate recent updates and check the source health. A detection indicates a reason to investigate. It does not determine intent.
+5. Open [Resource averages](docs/review.md#resource-averages) in the report or **Resources** in Process Review to compare CPU, resident memory and I/O by program and hour of day.
 
 ## What changes are visible?
 

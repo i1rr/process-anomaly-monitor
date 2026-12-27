@@ -22,6 +22,7 @@ from attribution import command_label
 from reports import describe, inspect, render, stamp, trends
 from runtime import run
 from reviews import annotate, decide, history, repeat_rows
+from usage import rankings
 
 VERSION = "1.0.0-rc.12"
 PLATFORM = "windows" if os.name == "nt" else "linux"
@@ -111,6 +112,7 @@ def read_report(args):
                 now = status["report_time"]
                 data = annotate(db, list(entries(db, args.limit, args.minimum, priority_since=now-86400)), now)
                 recent = history(db) if args.format == "json" else []
+                resources = rankings(db, now) if args.format == "json" else {}
                 from reviews import incomplete_rows
                 full = args.format == "json" and args.minimum == "info" and args.limit == 1000
                 repeats = repeat_rows(db, now) if full else []
@@ -123,7 +125,7 @@ def read_report(args):
         atomic_write(args.state / "report.html", page)
         print(args.state / "report.html")
     elif args.format == "json":
-        print(encode({"health": status, "incidents": data, "history": recent,
+        print(encode({"health": status, "incidents": data, "history": recent, "resources": resources,
                       "repeats": repeats, "separate": separate}))
     else:
         print(encode(status))

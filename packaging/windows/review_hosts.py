@@ -197,8 +197,9 @@ em{font-size:12px;font-style:normal;font-weight:650;text-transform:uppercase;mar
 """
 
 
-def card(name, summary, rows):
+def card(name, summary, rows, resources=None):
     from attribution import command_label, display_group
+    from reports import resource_html
     if "error" in summary:
         return f'<article><h2>{name}</h2><p class="warn">Unavailable · {safe(summary["error"])}</p></article>'
     state = "Stopped" if not summary["running"] else "Needs review" if summary["warnings"] else "Running"
@@ -222,6 +223,7 @@ def card(name, summary, rows):
                    f' · Docker processes {safe(summary["docker"])}</small>')
     if summary["warnings"]:
         out.append('<p class="warn">' + ' · '.join(map(safe, summary["warnings"])) + '</p>')
+    out.append(resource_html(resources))
     if not rows:
         out.append('<p>No recent incidents in the available history.</p>')
     groups = {}
@@ -257,12 +259,14 @@ def safe_json(evidence):
 
 
 def generate(sources, now):
+    from reports import RESOURCE_STYLE
     result = {"generated": now, "hosts": {}}
     cards = []
     for name, fetch in sources:
         try:
-            summary, rows = summarize(fetch(), now)
-            body = card(name, summary, rows)
+            report = fetch()
+            summary, rows = summarize(report, now)
+            body = card(name, summary, rows, report.get("resources"))
         except (OSError, EOFError, RuntimeError, ValueError, TypeError, KeyError, AttributeError,
                 OverflowError, StopIteration, subprocess.SubprocessError):
             summary = {"error": "Check the local agent and state." if name == "Windows" else
@@ -274,7 +278,7 @@ def generate(sources, now):
             '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; '
             'style-src \'unsafe-inline\'; base-uri \'none\'; form-action \'none\'">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
-            '<title>Process Anomaly Monitor · Daily review</title><style>' + STYLE +
+            '<title>Process Anomaly Monitor · Daily review</title><style>' + STYLE + RESOURCE_STYLE +
             '</style></head><body><main><header>PROCESS ANOMALY MONITOR</header>'
             '<h1>Last 24 hours</h1><div>Generated ' + stamp(now) + '</div>'
             '<p>Priority counts show items still needing attention. Reviewed activity stays below. '

@@ -57,7 +57,7 @@ function Test-Package([string]$Root) {
     foreach ($leaf in 'SHA256SUMS', 'VERSION', 'monitor-service.exe', 'process-anomaly-monitor.exe', 'python\python.exe',
                        'scripts\agent.py', 'scripts\attribution.py', 'scripts\detector.py', 'scripts\monitor.py', 'scripts\ledger.py',
                        'scripts\runtime.py', 'scripts\routes.py', 'scripts\reports.py', 'scripts\os_events.py',
-                       'scripts\notify.py', 'scripts\witness.py', 'scripts\reviews.py',
+                       'scripts\notify.py', 'scripts\witness.py', 'scripts\reviews.py', 'scripts\usage.py',
                        'scripts\inbox.py', 'scripts\advisor.py', 'scripts\qualification.py', 'scripts\provenance.py') {
         $path = Join-Path $Root $leaf
         Assert-LocalPath $path

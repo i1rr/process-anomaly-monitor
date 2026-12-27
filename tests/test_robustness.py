@@ -22,6 +22,7 @@ from ledger import Ledger, decode, encode, entries, get
 from monitor import SnapshotTimeout, receive_frames
 import os_events
 import reports
+import usage
 from routes import Delivery
 from runtime import EventRules, Service
 from witness import Witness, export
@@ -261,6 +262,24 @@ class ServiceFaults(unittest.TestCase):
         service.accept(snapshot(1, file_id="known"))
         self.assertNotIn("Limited socket ownership", get(self.log.db, "health")["warnings"])
         self.assertNotIn("Limited file identities", get(self.log.db, "health")["warnings"])
+
+    def test_resources_follow_batches_and_flush_once_at_shutdown(self):
+        service = self.service(self.log)
+        service.accept(snapshot(0))
+        service.tick()
+        service.accept(dict(snapshot(1, cpu_us=1000000), net_limited=True))
+        self.assertFalse(usage.rankings(self.log.db, self.now)["leaders"])
+        service.next_flush = 0
+        service.accept(snapshot(2, cpu_us=2000000))
+        service.next_report = 0
+        service.tick()
+        self.assertIn(b"100.0%", (self.root/"report.html").read_bytes())
+        with patch("reports.usage.rankings", side_effect=AssertionError("duplicate scan")):
+            service.next_report = 0
+            service.tick()
+        service.accept(snapshot(3, cpu_us=3000000))
+        service.shutdown()
+        self.assertEqual(self.log.db.execute("SELECT sum(cpu_ms) FROM resource_hour").fetchone()[0], 3000)
 
     def test_lost_permission_alert_retry_and_recovery(self):
         reader = Mock(spec=os_events.EventSource)
