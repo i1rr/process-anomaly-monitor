@@ -130,9 +130,12 @@ class Service:
         self.episodes = {}
         self.high_water = get(ledger.db, "health", {}).get("high_water", 0)
 
-    def record(self, events, now, changes=None):
-        if self.log.record(events, changes, now):
-            self.next_report = min(self.next_report, time.monotonic() + 2)
+    def record(self, events, now, changes=None, *, repeats=()):
+        if self.log.record(events, changes, now, repeats=repeats):
+            # Commit immediately. The inbox reads SQLite directly. Bound HTML
+            # rebuilds during churn without delaying a newly opened high.
+            delay = 2 if self.log.urgent_opened else 30
+            self.next_report = min(self.next_report, time.monotonic() + delay)
 
     def poll_events(self, now, tick):
         if not self.feed or tick < self.next_poll:
@@ -296,6 +299,10 @@ class Service:
             update["workloads"] = sample_workloads(self.detector, frame, self.policy, events)
             self.next_learning = tick + 300
         if tick >= self.next_health or warnings != self.health.get("warnings"):
+            if (warnings != self.health.get("warnings")
+                    or revision != self.health.get("review_revision")
+                    or ready != self.health.get("review_ready")):
+                self.next_report = 0
             self.health.update(time=now, visible=len(rows), skipped=frame["skipped"],
                                review_policy=self.policy, review_revision=revision, review_ready=ready,
                                review_session=self.session, live_cpu=live_cpu, high_water=self.high_water,
@@ -312,15 +319,11 @@ class Service:
             update["health"] = self.health
             update["field"] = self.trial.snapshot()
             self.next_health = tick + 60
-            self.next_report = 0
         # Store the first occurrence immediately. Fold recurring observations into minute totals.
         flush = []
-        if tick >= self.next_flush:
-            if self.pending:
-                self.record(self.pending.values(), now)
-            self.pending.clear()
+        rollover = tick >= self.next_flush
+        if rollover:
             self.recent.clear()
-            self.next_flush = tick + 60
         for event in events:
             key = identity(event)
             if key not in self.recent or len(self.pending) >= MAX_BATCH:
@@ -334,8 +337,11 @@ class Service:
                     self.pending[key] = dict(event, omitted=count + event["omitted"])
                 else:
                     self.pending[key] = dict(event, count=count + 1, observed_at=now)
-        if flush or update:
-            self.record(flush, now, update)
+        if flush or update or (rollover and self.pending):
+            self.record(flush, now, update, repeats=self.pending.values() if rollover else ())
+        if rollover:
+            self.pending.clear()
+            self.next_flush = tick + 60
         self.supervisor.progress()
 
     def run(self):

@@ -15,7 +15,9 @@ sudo -u process-monitor /usr/local/bin/process-monitor report --format json --li
 
 Status prints a single JSON object. Exit 0 means current progress without reported warnings. Exit 1 means a warning, stale progress, stopped monitoring or a failed check. Verify the timestamp, counters and warnings. The default profiles use five-second samples and minute checkpoints. The default sampler can miss short activity. A readable event source does not establish that all required events are enabled.
 
-The report shows the most recent 100 incidents by default. It refreshes on disk about once per minute and earlier for new incidents. Reload it in your browser. A manually filtered HTML report in the same location can be replaced by the next automatic update. Export JSON to a private file for a lasting investigation. The terminal displays compact categories. JSON and the HTML evidence panels include the observed values and available thresholds.
+The default report shows up to 100 incidents, with recent highs first. The service commits new findings immediately. It schedules a static HTML refresh within two seconds for a new high, within 30 seconds for other new incidents and about once a minute otherwise. Health changes can trigger earlier updates. Reload the page or use the inbox to query the journal directly. Automatic refresh can replace a filtered report saved in the same location. Export JSON to a private file for a lasting investigation.
+
+Repeat counts measure observations. One long-running process can account for many observations. A hard stop can lose uncommitted repeats since the previous minute checkpoint. Previously committed incidents and queued notifications remain in the journal. Changing a container namespace or executable identity requires fresh evidence. The monitor does not exempt its own processes.
 
 ## Review a baseline
 

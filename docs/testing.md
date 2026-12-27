@@ -54,6 +54,12 @@ ASAN_OPTIONS=detect_leaks=1 ctest --test-dir build-san --output-on-failure
 
 For service measurements include the entire service tree and optional sampler. Sample CPU deltas against elapsed monotonic time, process and thread counts, resident and private memory, handles or descriptors, checkpoint age and disk I/O. Separate start cost, idle and burst windows. On Linux use systemd cgroup accounting. On Windows include the service host, interpreter and native collector in Performance Monitor. Use equivalent start and end windows and investigate continuing growth. Measure payload and wire bytes separately if any route is enabled.
 
+## Measuring journal writes
+
+Run `python -I -B tests/bench_writes.py` on the same filesystem before and after a change. Each temporary journal receives a warm-up frame and three simulated minutes at five-second intervals. The quiet case uses learned workers. The repeat case keeps the same workers and one shell alert. The churn case changes one worker every other frame. The script checks counts and reports application I/O, commits, CPU time, report bytes and file growth separately.
+
+Windows process transfer counters include non-disk I/O. Linux also reports storage bytes attributed to the process and canceled writes. Measure whole-device traffic separately during normal use. Neither process counters nor a short device sample establish flash wear or the cause of a system freeze. Keep physical failure tests on disposable machines.
+
 ## Field qualification
 
 Run the installed `trends` command as each state owner. The agent checkpoints the current run with normal health updates. It measures elapsed time using both wall and monotonic clocks. An agent restart starts a new run. A coverage failure, clock jump or interval longer than twice the configured cadence breaks continuity. Never join runs, discard failed weeks to select a quiet one or substitute a replay for elapsed time. Record interruptions and version changes in the private review history. Keep the executable, configuration, baseline and workload protocol frozen during a held-out week.

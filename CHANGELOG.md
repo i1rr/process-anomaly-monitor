@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.0-rc.12 · December 2026
+
+- Save minute repeats and the current sample in one durable transaction. Avoid rewriting unchanged evidence and fingerprint indexes.
+- Limit routine HTML rebuilds during launch bursts, keep urgent updates prompt and reduce evidence reads on large journals.
+- Add a disposable write benchmark and tests for full storage, abrupt writer exit, container replacement, priority ordering and repeat counts.
+
 ## 1.0.0-rc.11 · December 2026
 
 - Under journal pressure, retain recent activity and prioritize older high incidents over lower priorities. The row limit and 30-day expiry stay unchanged.

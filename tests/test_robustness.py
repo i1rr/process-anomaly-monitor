@@ -313,6 +313,29 @@ class ServiceFaults(unittest.TestCase):
             self.assertEqual([e["hits"] for e in entries(reopened.db)], [1])
             self.assertEqual(len(reopened.next_delivery("webhook", self.now + 2)), 1)
 
+    def test_new_findings_are_durable_before_coalesced_html_and_high_preempts(self):
+        service = self.service(self.log)
+        service.accept(snapshot(0))
+        service.tick()
+        with patch("runtime.time.monotonic", return_value=self.tick):
+            service.record([dict(event="anomaly", severity="review", image="test")], self.now)
+            self.assertEqual(len(list(entries(self.log.db))), 1)
+            self.assertEqual(service.next_report, self.tick+30)
+            service.record([dict(event="anomaly", severity="high", image="urgent")], self.now)
+            self.assertEqual(service.next_report, self.tick+2)
+            self.assertEqual(len(self.log.next_delivery("webhook", self.now+1)), 1)
+
+    def test_container_instance_change_and_replacement_do_not_inherit_trust(self):
+        service = self.service(self.log)
+        for step, group, version in [(0, "docker 1 2 3", "a"), (1, "docker 1 2 3", "a"),
+                                     (2, "docker 4 5 6", "a"), (3, "docker 4 5 6", "b")]:
+            service.accept(snapshot(step, isolation=group, file_id=version, privilege="caps:0"))
+        service.shutdown()
+        rows = list(entries(self.log.db, after=0))
+        self.assertEqual([r["hits"] for r in rows], [2, 1, 1])
+        self.assertEqual(len({r["evidence"]["scope"] for r in rows}), 3)
+        self.assertTrue(all("eligible" not in r["evidence"] for r in rows))
+
     def test_report_write_failure_degrades_health_without_clobbering_last_report(self):
         service = self.service(self.log)
         service.accept(snapshot(0))

@@ -1,6 +1,7 @@
 """Private journal. The collector owns observations. Review transactions append decisions."""
 from contextlib import contextmanager
 import hashlib
+from itertools import chain
 import json
 import os
 from pathlib import Path
@@ -116,6 +117,9 @@ def identity(event):
 
 
 def details(event):
+    # The journal already stores the batch time and hit count in typed columns.
+    if "observed_at" in event and "count" in event:
+        event = {k: v for k, v in event.items() if k not in ("observed_at", "count")}
     data = encode(event)
     if len(data) <= MAX_DETAILS:
         return data
@@ -191,7 +195,7 @@ def connect(root, readonly=False, *, review=False):
                     first INTEGER NOT NULL, last INTEGER NOT NULL, hits INTEGER NOT NULL,
                     severity TEXT NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL);
                 CREATE INDEX recent ON incident(fingerprint,id);
-                CREATE INDEX expiry ON incident(last);
+                CREATE INDEX by_time ON incident(last,id,severity);
                 CREATE TABLE pending(
                     id TEXT PRIMARY KEY, channel TEXT NOT NULL, created INTEGER NOT NULL,
                     due INTEGER NOT NULL, attempts INTEGER NOT NULL, payload TEXT NOT NULL);
@@ -225,12 +229,25 @@ def entries(db, limit=100, minimum="info", after=None, *, priority_since=None):
         # Give each shell context one turn before filling the page with its
         # repeats. Never demote a combined signal, a feed record or a health
         # event. Scan narrow keys only, then fetch the selected bodies.
-        sql = f"""WITH priorities AS (
+        # Only recent highs need body inspection for the shell partition.
+        # The covering time index can select the other candidates without
+        # reading every evidence page. Unary + disqualifies a rowid range
+        # scan for the always-zero cursor. Keep one SQLite snapshot.
+        sql = f"""WITH candidates AS (
+            SELECT id FROM incident WHERE last>=? AND severity='high' AND id>0
+            UNION ALL
+            SELECT id FROM (
+                SELECT id FROM incident WHERE severity IN ({placeholders}) AND +id>?
+                    AND (last<? OR severity!='high')
+                ORDER BY CASE WHEN last<? THEN 4 WHEN severity='suspicious' THEN 2 ELSE 3 END,
+                         last DESC,id DESC LIMIT ?
+            )
+        ), priorities AS (
             SELECT i.id,i.last,i.severity,
                    CASE WHEN i.kind='anomaly' AND i.severity='high' AND
                        (instr(i.body,?) OR instr(i.body,?)) THEN o.scope END AS shell
             FROM incident i LEFT JOIN observation o ON i.id=o.incident
-            WHERE i.severity IN ({placeholders}) AND i.id>?
+            WHERE i.id IN (SELECT id FROM candidates)
         ), ranked AS (
             SELECT id,last,severity,shell,
                    row_number() OVER (PARTITION BY shell ORDER BY last DESC,id DESC) AS pos
@@ -240,8 +257,9 @@ def entries(db, limit=100, minimum="info", after=None, *, priority_since=None):
                          WHEN severity='high' THEN 0 WHEN severity='suspicious' THEN 2 ELSE 3 END AS rank
             FROM ranked ORDER BY rank,last DESC,id DESC LIMIT ?
         ) SELECT i.* FROM page JOIN incident i ON i.id=page.id ORDER BY page.rank,i.last DESC,i.id DESC"""
-        params = ['"reasons":' + encode([reason, "unexpected_shell"])
-                  for reason in ("new_image", "new_parent")] + params + [priority_since]
+        params = ([priority_since, *params, priority_since, priority_since, limit]
+                  + ['"reasons":' + encode([reason, "unexpected_shell"])
+                     for reason in ("new_image", "new_parent")] + [priority_since])
     else:
         if priority_since is not None and after is None:
             order = ("CASE WHEN last < ? THEN 3 WHEN severity='high' THEN 0 "
@@ -279,12 +297,17 @@ class Ledger:
         from reviews import SCHEMA
         self.db = connect(root)
         self.db.executescript(SCHEMA)
+        # Upgrade the time index once. It still serves age-based expiry and
+        # older readers. Keep the old index if construction fails.
+        self.db.execute("CREATE INDEX IF NOT EXISTS by_time ON incident(last,id,severity)")
+        self.db.execute("DROP INDEX IF EXISTS expiry")
         self.db.execute("CREATE INDEX IF NOT EXISTS retention ON incident(severity='high',last)")
         if not get(self.db, "reviews_enabled"):
             with self.db:
                 put(self.db, "reviews_enabled", True)
         self.channels = tuple(channels)
         self.first_sample = True
+        self.urgent_opened = False
         self.cleanup_due = 0
         if not get(self.db, "stream"):
             with self.db:
@@ -293,19 +316,23 @@ class Ledger:
     def close(self):
         self.db.close()
 
-    def record(self, events=(), changes=None, now=None):
+    def record(self, events=(), changes=None, now=None, *, repeats=()):
         from reviews import store_workloads, track
         now = int(time.time()) if now is None else now
         db = self.db
         notice = {}
         total = 0
         high = 0
+        # Keep the two capacity budgets and observation order independent. One
+        # rollback journal now covers both the previous minute and this frame.
+        previous = compact(repeats)
         groups = compact(events)
         with db:
-            for key, (event, count) in groups.items():
+            for key, (event, count) in chain(previous.items(), groups.items()):
                 seen = event.get("observed_at", now)
-                last = db.execute("SELECT id,last FROM incident WHERE fingerprint=? ORDER BY id DESC LIMIT 1",
+                last = db.execute("SELECT id,last,body FROM incident WHERE fingerprint=? ORDER BY id DESC LIMIT 1",
                                   (key,)).fetchone()
+                rekey = False
                 # Only the opening snapshot can resume an identical, undecided
                 # shell lifetime. A later return to the same scope must reopen.
                 resume = (self.first_sample and "health" in (changes or {}) and shell_only(event))
@@ -319,15 +346,34 @@ class Ledger:
                         other = decode(prior["body"])
                         if resume and same_launch(other, event):
                             last = prior
+                            rekey = True
                         elif (routine and other.get("eligible") == "remember" and other.get("scope") == event.get("scope")
                                 and other.get("parent_start") == event.get("parent_start")
                                 and other.get("severity") == "review" and not other.get("details_truncated")):
                             last = prior
+                            rekey = True
                 data = details(event)
                 transition = event["event"].endswith(("_offline", "_restored", "_started"))
                 if last and not transition and 0 <= seen - last["last"] < COOLDOWN:
-                    db.execute("UPDATE incident SET last=?,hits=hits+?,body=?,fingerprint=? WHERE id=?",
-                               (seen, count, data, key, last["id"]))
+                    # Collapse identical repeats across the minute boundary
+                    # only for a still-present incident. Keep both updates
+                    # when evidence (including CPU peak) or timing differs.
+                    current = groups.get(key)
+                    if (current and current[0] is not event and event["event"] == "anomaly"
+                            and "observed_at" not in current[0] and 0 <= now - seen < COOLDOWN
+                            and details(current[0]) == data and "details_truncated" not in data):
+                        seen = now
+                        count += current[1]
+                        del groups[key]
+                    if rekey:
+                        db.execute("UPDATE incident SET last=?,hits=hits+?,body=?,fingerprint=? WHERE id=?",
+                                   (seen, count, data, key, last["id"]))
+                    elif last["body"] != data:
+                        db.execute("UPDATE incident SET last=?,hits=hits+?,body=? WHERE id=?",
+                                   (seen, count, data, last["id"]))
+                    else:
+                        db.execute("UPDATE incident SET last=?,hits=hits+? WHERE id=?",
+                                   (seen, count, last["id"]))
                     track(db, last["id"], event, seen)
                     continue
                 severity = event.get("severity", "info")
@@ -372,6 +418,7 @@ class Ledger:
                         trim_incidents(db, excess)
         if "health" in (changes or {}):
             self.first_sample = False
+        self.urgent_opened = bool(high)
         return total
 
     def next_delivery(self, channel, now):

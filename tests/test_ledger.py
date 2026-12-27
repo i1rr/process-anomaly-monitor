@@ -1,6 +1,7 @@
 import os
 from pathlib import Path
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -33,6 +34,102 @@ class JournalTests(unittest.TestCase):
         self.assertEqual(self.log.next_delivery("webhook", 31), m)
         self.log.delivered("webhook", m, True, 32)
         self.assertFalse(self.log.next_delivery("webhook", 45))
+
+    def test_minute_boundary_one_commit_one_update_no_evidence_rewrite(self):
+        item = dict(HIGH, scope="scope", run="fixed")
+        self.log.record([item], now=10)
+        db = self.log.db
+        db.execute("""CREATE TEMP TRIGGER no_rewrite BEFORE UPDATE OF body,fingerprint ON incident
+                      BEGIN SELECT RAISE(ABORT,'redundant evidence write'); END""")
+        statements = []
+        db.set_trace_callback(statements.append)
+        changes = db.total_changes
+        self.log.record([item], {"checkpoint": 70}, 70,
+                        repeats=[dict(item, observed_at=65, count=11)])
+        db.set_trace_callback(None)
+        self.assertEqual(statements.count("COMMIT"), 1)
+        # One incident, one observation and one checkpoint.
+        self.assertEqual(db.total_changes-changes, 3)
+        row, = l.entries(db)
+        self.assertEqual((row["hits"], row["last"], row["evidence"]), (13, 70, item))
+        self.assertEqual(db.execute("SELECT seen FROM observation").fetchone()[0], 70)
+        self.assertEqual(l.get(db, "high_opened"), 1)
+        self.assertEqual(len(self.log.next_delivery("webhook", 71)), 1)
+
+    def test_changed_evidence_and_disappearing_repeat_keep_times_and_peaks(self):
+        item = dict(HIGH, scope="scope", run="fixed", cpu_percent=88)
+        self.log.record([item], now=10)
+        self.log.record([dict(item, cpu_percent=89)], now=70,
+                        repeats=[dict(item, cpu_percent=97, observed_at=65, count=11)])
+        row, = l.entries(self.log.db)
+        self.assertEqual((row["hits"], row["evidence"]["cpu_percent"]), (13, 89))
+        self.assertEqual(self.log.db.execute("SELECT peak FROM observation").fetchone()[0], 97)
+        self.log.record([], now=130, repeats=[dict(item, observed_at=85, count=3)])
+        row, = l.entries(self.log.db)
+        self.assertEqual((row["last"], row["hits"]), (85, 16))
+        self.assertNotIn("observed_at", row["evidence"])
+        self.assertNotIn("count", row["evidence"])
+
+    def test_full_database_rolls_back_counts_queue_and_checkpoint(self):
+        self.log.record([HIGH], {"checkpoint": 10}, 10)
+        db = self.log.db
+        self.assertEqual(db.execute("PRAGMA synchronous").fetchone()[0], 3)
+        pages = db.execute("PRAGMA page_count").fetchone()[0]
+        db.execute(f"PRAGMA max_page_count={pages}")
+        with self.assertRaises(sqlite3.OperationalError) as error:
+            self.log.record([dict(HIGH, image="new")], {"checkpoint": "x"*262144}, 70,
+                            repeats=[dict(HIGH, observed_at=65, count=11)])
+        self.assertEqual(error.exception.sqlite_errorcode, sqlite3.SQLITE_FULL)
+        self.log.close()
+        self.log = l.Ledger(self.root, ["webhook"])
+        self.assertEqual(l.get(self.log.db, "checkpoint"), 10)
+        self.assertEqual([r["hits"] for r in l.entries(self.log.db)], [1])
+        self.assertEqual(len(self.log.next_delivery("webhook", 80)), 1)
+        self.log.record([dict(HIGH, image="new")], {"checkpoint": 90}, 90)
+        self.assertEqual(len(self.log.next_delivery("webhook", 91)), 2)
+
+    def test_abrupt_exit_recovers_previous_commit(self):
+        self.log.record([HIGH], {"checkpoint": 1}, 1)
+        self.log.close()
+        # Only the disposable writer exits. Force dirty pages out of its tiny
+        # cache before leaving a transaction open for rollback on restart.
+        program = """
+import os, sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+db.execute("PRAGMA cache_size=2")
+db.execute("PRAGMA synchronous=EXTRA")
+db.execute("BEGIN IMMEDIATE")
+db.execute("UPDATE incident SET hits=888")
+db.execute("DELETE FROM pending")
+db.execute("INSERT OR REPLACE INTO meta VALUES('checkpoint','999')")
+db.execute("INSERT INTO meta VALUES('scratch',zeroblob(131072))")
+os._exit(17)
+"""
+        child = subprocess.run([sys.executable, "-I", "-B", "-c", program,
+                                str(self.root/l.DB_NAME)], timeout=15)
+        self.assertEqual(child.returncode, 17)
+        self.log = l.Ledger(self.root, ["webhook"])
+        self.assertEqual(l.get(self.log.db, "checkpoint"), 1)
+        self.assertEqual([r["hits"] for r in l.entries(self.log.db)], [1])
+        self.assertEqual(len(self.log.next_delivery("webhook", 2)), 1)
+
+    def test_index_upgrade_and_priority_order_across_page_sizes(self):
+        db = self.log.db
+        db.execute("DROP INDEX by_time")
+        db.execute("CREATE INDEX expiry ON incident(last)")
+        self.log.record([dict(HIGH, image="old")], now=2)
+        self.log.close()
+        self.log = l.Ledger(self.root)
+        items = [dict(HIGH, image=str(n), severity=level) for n, level in
+                 enumerate(["suspicious", "info", "review", "suspicious", "high"])]
+        self.log.record(items, now=15)
+        db = self.log.db
+        for minimum, order in (("info", [6, 5, 2, 4, 3, 1]), ("review", [6, 5, 2, 4, 1]),
+                               ("suspicious", [6, 5, 2, 1]), ("high", [6, 1])):
+            for n in range(8):
+                page = list(l.entries(db, n, minimum, priority_since=15))
+                self.assertEqual([r["id"] for r in page], order[:n])
+        self.assertEqual([r["id"] for r in l.entries(db, 2, after=1, priority_since=15)], [2, 3])
 
     def test_rollback_and_readonly(self):
         with self.assertRaises(ValueError):
