@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.0-rc.13 · December 2026
+
+- Ship Windows Resources with hourly histories and the private review client.
+- Browse all retained highs and records by host, search for an exact ID or review note, and expand matching shell activity while keeping every high decision individual.
+- Show child risk changes, optional local job evidence, Linux service and script hints, listener scope and sample peer ports. Keep raw arguments out of the monitor.
+- Sign and verify provenance of the three tested main archives. Keep qualification independent of grouping.
+
 ## 1.0.0-rc.12 · December 2026
 
 - Save minute repeats and the current sample in one durable transaction. Avoid rewriting unchanged evidence and fingerprint indexes.

@@ -1,5 +1,36 @@
 # Review activity
 
+## Find an older alert
+
+Open **Journal**, select a host and start with **All highs**. This reads the retained journal independently of the recent inbox limit. Select **All records** for lower priorities. Search by exact numeric ID (with or without #), program, parent, direct command, signal, system service or a decision note. Press Enter to search. Use **Older** and **Newer** for pages of up to 120 results. Counts reflect the read snapshot. New events and retention can change subsequent pages. The high loss counter covers capacity evictions since tracking began.
+
+**Group shells** shows matching shell-only observations together across pages. It preserves every incident, alert level and qualification count. Combined signals and previously reviewed IDs stay separate. Choose **Show IDs**, select an occurrence and choose **Review ID**. The client fetches that one record again. Check the host, launch and time before deciding. **Refresh** returns to recent activity. An expired ID cannot be reviewed. No group decision is available for highs.
+
+A fixed `journal` operation also accepts one JSON object on standard input. For example, this query returns the first page of high groups.
+
+~~~json
+{"view":"highs","before":0,"search":"","group":true,"scope":""}
+~~~
+
+Use `page.older` as the next exclusive ID boundary until it returns zero. Use `records` to include other severities. A search of `"#42"` fetches that ID. To expand a group, set `scope` to the representative evidence scope and restart at zero. A scope is a filter only. The Windows worker sends JSON through the existing authenticated input stream. Never append search text to a remote command. The response contains private evidence.
+
+## Optional job and service context
+
+Linux can report the static system service name from the sampled host cgroup and a script basename hint from the kernel's process name. A process can change its name. The collector never reads the script or its arguments. Direct children show their own privilege and socket state. Changes in these fields, script hints or service identity separate the observations.
+
+A trusted local scheduler adapter can correlate its independent run log with the private journal. It may atomically replace `job-receipts.json` in private state with a list of up to 128 objects (64 KiB total, mode 0600 on Linux). Each object must have exactly these fields.
+
+| Field | Meaning |
+| --- | --- |
+| run | Exact 64-character lowercase hexadecimal run identity from the corroborated observation |
+| scope | Exact 64-character lowercase hexadecimal context from the same observation |
+| observed | Integer Unix seconds from the independent job log, within 15 seconds of first observation |
+| label | Short local job name beginning with an ASCII letter or digit, then ASCII letters, digits, spaces, dot, underscore or hyphen, at most 64 characters |
+
+Match the host, executable, parent and start times against the scheduler log before supplying the label. Never copy command lines, tokens or environment values. The optional adapter is external. Absent, malformed, duplicate, future and stale receipts cannot label a run. Receipts expire after seven days. A label is local evidence, gives no trust or approval and cannot lower severity. A changed receipt or package check invalidates a pending individual review.
+
+Network details distinguish wildcard binds, loopback and global addresses. RC13 includes up to three example ports per sampled peer address. Ephemeral ports do not create new baseline identities. Neither a socket nor an address establishes direction, external reachability or vendor intent.
+
 ## Resource averages
 
 Choose **Resources** in Process Review or expand **Resource averages** in the private HTML report. Each host ranks up to five programs per metric, including programs with no findings. The default covers the current UTC hour and the preceding 23 clock hours. In Process Review choose **Hourly leaders** to scan for a recurring workload, then select an hour for its top five across up to seven days. In HTML, expand the matching UTC hour. Bars show the average relative to the leader in that table.
