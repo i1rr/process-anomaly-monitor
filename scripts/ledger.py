@@ -16,6 +16,7 @@ from attribution import same_launch, shell_only
 MAX_ROWS = 32768
 MAX_PENDING = 8192  # Independent quota for each destination.
 MAX_BATCH = 512
+MAX_NOTICES = 16
 MAX_DETAILS = 4096
 DAY = 86400
 HISTORY = 30 * DAY
@@ -141,7 +142,7 @@ def compact(events):
         if key in groups:
             groups[key][1] += count
         elif ((finding and anomalies < MAX_BATCH) or
-              (not finding and len(groups) - anomalies < 16)):
+              (not finding and len(groups) - anomalies < MAX_NOTICES)):
             groups[key] = [event, count]
             anomalies += int(finding)
         else:
@@ -253,11 +254,32 @@ def entries(db, limit=100, minimum="info", after=None, *, priority_since=None):
                "severity": row["severity"], "event": row["kind"], "evidence": decode(row["body"])}
 
 
+def trim_incidents(db, excess):
+    """Retain recent activity and prefer high evidence within the existing cap."""
+    # Leave room for the latest full batch, notices and an overflow record.
+    # Otherwise an all-high journal would immediately discard every new review.
+    reserve = min(MAX_ROWS // 2, MAX_BATCH + MAX_NOTICES + 1)
+    cutoff = db.execute("SELECT last,id FROM incident ORDER BY last DESC,id DESC "
+                        "LIMIT 1 OFFSET ?", (reserve,)).fetchone()
+    victims = db.execute("""SELECT id,severity='high' FROM incident
+        WHERE (last,id) <= (?,?) ORDER BY severity='high',last,id LIMIT ?""",
+                         (*cutoff, excess)).fetchall()
+    ids = [(row[0],) for row in victims]
+    db.executemany("DELETE FROM observation WHERE incident=?", ids)
+    db.executemany("DELETE FROM incident WHERE id=?", ids)
+    put(db, "expired_by_size", get(db, "expired_by_size", 0) + len(ids))
+    high = sum(row[1] for row in victims)
+    if high:
+        key = "high_evicted_since_tracking"
+        put(db, key, get(db, key, 0) + high)
+
+
 class Ledger:
     def __init__(self, root, channels=()):
         from reviews import SCHEMA
         self.db = connect(root)
         self.db.executescript(SCHEMA)
+        self.db.execute("CREATE INDEX IF NOT EXISTS retention ON incident(severity='high',last)")
         if not get(self.db, "reviews_enabled"):
             with self.db:
                 put(self.db, "reviews_enabled", True)
@@ -347,10 +369,7 @@ class Ledger:
                 if total and db.execute("SELECT max(id) FROM incident").fetchone()[0] > MAX_ROWS:
                     excess = db.execute("SELECT count(*) FROM incident").fetchone()[0] - MAX_ROWS
                     if excess > 0:
-                        db.execute("DELETE FROM incident WHERE id IN "
-                                   "(SELECT id FROM incident ORDER BY last,id LIMIT ?)", (excess,))
-                        put(db, "expired_by_size", get(db, "expired_by_size", 0) + excess)
-                        db.execute("DELETE FROM observation WHERE incident NOT IN (SELECT id FROM incident)")
+                        trim_incidents(db, excess)
         if "health" in (changes or {}):
             self.first_sample = False
         return total

@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from ledger import DAY, Ledger, entries, put
@@ -77,6 +78,25 @@ class Qualification(unittest.TestCase):
         result = self.data(5)
         self.assertEqual(result["week"]["missing_high_since_start"], 1)
         self.assertIn("missing_high_evidence", result["holds"])
+
+    def test_rotation_preserves_label_and_reports_unavoidable_high_loss(self):
+        with patch("ledger.MAX_ROWS", 4):
+            self.opening(1)
+            self.choose("expected")
+            self.log.record([dict(event="anomaly", severity="review", image=str(i))
+                             for i in range(4)], now=T+2)
+            self.sample(5)
+            self.save(5)
+            self.assertEqual(self.data(5)["week"]["false_high"], 1)
+            self.assertEqual(self.data(5)["week"]["missing_high_since_start"], 0)
+            for n in range(2, 7):
+                self.opening(n, 6)
+            self.sample(10)
+            self.save(10)
+            result = self.data(10)
+            self.assertEqual(result["week"]["missing_high_since_start"], 2)
+            self.assertIn("missing_high_evidence", result["holds"])
+            self.assertTrue(trends(self.db, T+10)["decisions_intact"])
 
     def test_manual_labels_undo_and_damaged_history(self):
         self.opening(1)

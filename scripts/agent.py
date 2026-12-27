@@ -23,7 +23,7 @@ from reports import describe, inspect, render, stamp, trends
 from runtime import run
 from reviews import annotate, decide, history, repeat_rows
 
-VERSION = "1.0.0-rc.10"
+VERSION = "1.0.0-rc.11"
 PLATFORM = "windows" if os.name == "nt" else "linux"
 SOURCE = "local:" + socket.gethostname()
 

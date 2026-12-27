@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.0-rc.11 · December 2026
+
+- Under journal pressure, retain recent activity and prioritize older high incidents over lower priorities. The row limit and 30-day expiry stay unchanged.
+- Report high incidents evicted by capacity since tracking began, including outside a valid field window. Earlier evictions cannot be reconstructed. Existing decisions and pending deliveries stay independent of incident rotation.
+
 ## 1.0.0-rc.10 · December 2026
 
 - Show the launcher, shell and directly observed executable in private reports and Process Review. Search by command name. No command arguments are collected.

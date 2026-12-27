@@ -62,6 +62,60 @@ class JournalTests(unittest.TestCase):
         self.assertEqual(sum(e["hits"] for e in events), 10000)
         self.assertTrue(any(e["event"] == "incident_overflow" for e in events))
 
+    def test_size_rotation_preserves_highs_and_observations(self):
+        low = dict(HIGH, severity="review", reasons=["new_image"])
+        with patch.object(l, "MAX_ROWS", 8):
+            self.log.record([dict(HIGH, scope="urgent", run="a")], now=1)
+            self.log.record([dict(low, image=str(i), scope="routine", run=str(i))
+                             for i in range(7)], now=2)
+            queued = self.log.next_delivery("webhook", 3)
+            self.log.record([dict(low, image="extra"), dict(low, image="another")], now=3)
+            db = self.log.db
+            self.assertEqual([r["id"] for r in l.entries(db, after=0)], [1, 4, 5, 6, 7, 8, 9, 10])
+            self.assertEqual([r[0] for r in db.execute(
+                "SELECT incident FROM observation ORDER BY incident")], [1, 4, 5, 6, 7, 8])
+            self.assertEqual(self.log.next_delivery("webhook", 4), queued)
+            self.assertEqual(l.get(db, "expired_by_size"), 2)
+            self.assertEqual(l.get(db, "high_evicted_since_tracking", 0), 0)
+
+    def test_high_saturation_allows_recent_activity_and_counts_loss(self):
+        from reports import trends
+        with patch.object(l, "MAX_ROWS", 4):
+            self.log.record([dict(HIGH, image=str(i)) for i in range(4)], now=1)
+            self.log.record([dict(HIGH, image="later", severity="suspicious")], now=2)
+            self.assertEqual(next(l.entries(self.log.db))["id"], 5)
+            self.log.record([dict(HIGH, image="more"), dict(HIGH, image="urgent")], now=3)
+            self.assertEqual([r["id"] for r in l.entries(self.log.db, after=0)], [3, 4, 6, 7])
+            summary = trends(self.log.db, now=7*l.DAY)
+            self.assertEqual(summary["evicted"], 3)
+            self.assertEqual(summary["high_evicted_since_tracking"], 2)
+            self.assertEqual(len(self.log.next_delivery("webhook", 5)), 2)
+            self.log.record(now=l.HISTORY+6)
+            self.assertFalse(list(l.entries(self.log.db)))
+            self.assertEqual(l.get(self.log.db, "expired_by_size"), 3)
+
+    def test_upgrade_keeps_historical_evictions_separate_and_rolls_back_trim(self):
+        db = self.log.db
+        self.log.record([HIGH, dict(HIGH, image="second")], now=1)
+        with db:
+            db.execute("DROP INDEX IF EXISTS retention")
+            l.put(db, "expired_by_size", 9)
+        self.log.close()
+        self.log = l.Ledger(self.root, ["webhook"])
+        db = self.log.db
+        with patch.object(l, "MAX_ROWS", 2):
+            db.execute("""CREATE TEMP TRIGGER interrupt_trim BEFORE DELETE ON incident
+                       BEGIN SELECT RAISE(ABORT,'fixture'); END""")
+            with self.assertRaises(sqlite3.IntegrityError):
+                self.log.record([dict(HIGH, image="third")], now=2)
+            self.assertEqual([r["id"] for r in l.entries(db, after=0)], [1, 2])
+            self.assertEqual(l.get(db, "expired_by_size"), 9)
+            self.assertEqual(len(self.log.next_delivery("webhook", 3)), 1)
+            db.execute("DROP TRIGGER interrupt_trim")
+            self.log.record([dict(HIGH, image="third")], now=2)
+            self.assertEqual(l.get(db, "expired_by_size"), 10)
+            self.assertEqual(l.get(db, "high_evicted_since_tracking"), 1)
+
     def test_failed_route_does_not_block_healthy_destination(self):
         self.log.channels = ("email", "webhook")
         with patch.object(l, "MAX_PENDING", 1):

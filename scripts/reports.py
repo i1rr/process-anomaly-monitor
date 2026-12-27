@@ -79,6 +79,7 @@ def trends(db, now=None):
     trustworthy = enabled and intact(db)
     return dict(running=status.get("running") is True, checkpoint_age_s=int(status["age"]),
                 health_warnings=len(status["warnings"]), evicted=int(status["expired_by_size"]),
+                high_evicted_since_tracking=get(db, "high_evicted_since_tracking", 0),
                 decisions_intact=trustworthy, days=days, field=field_summary(db, status, trustworthy))
 
 
