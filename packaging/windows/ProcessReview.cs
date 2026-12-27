@@ -14,7 +14,10 @@ internal sealed class Finding
 {
     public string key { get; set; }
     public string host { get; set; }
-    public int number { get; set; }
+    public long number { get; set; }
+    public string cluster { get; set; }
+    public string launcher { get; set; }
+    public int occurrences { get; set; }
     public string level { get; set; }
     public string status { get; set; }
     public string program { get; set; }
@@ -47,8 +50,19 @@ internal sealed class ResourceRow
     public string observed { get; set; }
 }
 
+internal sealed class JournalPage
+{
+    public long retained { get; set; }
+    public long highs { get; set; }
+    public long evicted { get; set; }
+    public long high_lost { get; set; }
+    public long matches { get; set; }
+    public long older { get; set; }
+}
+
 internal sealed class Reply
 {
+    public JournalPage page { get; set; }
     public ResourceRow[] resources { get; set; }
     public bool limited { get; set; }
     public int seq { get; set; }
@@ -120,7 +134,8 @@ internal sealed class Worker : IDisposable
         }
     }
 
-    public async Task<Reply> Call(string host, string op, string key = "", string action = "", string reason = "")
+    public async Task<Reply> Call(string host, string op, string key = "", string action = "", string reason = "",
+                                  object query = null, long number = 0)
     {
         var task = new TaskCompletionSource<Reply>();
         int seq = ++serial;
@@ -130,7 +145,7 @@ internal sealed class Worker : IDisposable
         }
         try {
             // Escape non-ASCII before writing through the platform's console encoding.
-            var line = Json().Serialize(new { seq, host, op, key, action, reason });
+            var line = Json().Serialize(new { seq, host, op, key, action, reason, query, number });
             var text = new StringBuilder();
             foreach (char c in line)
                 if (c <= 127) text.Append(c); else text.AppendFormat("\\u{0:x4}", (int)c);
@@ -250,8 +265,10 @@ internal sealed class Review : Form
         var resources = MakeButton("Resources");
         resources.Click += (s,e) => ShowResources();
         count.Dock = DockStyle.None;
-        count.Size = new Size(288, 38);
-        main.Controls.Add(Flow(heading, count, reload, resources, showHistory, repeatView), 0, 0);
+        count.Size = new Size(214, 38);
+        var journal = MakeButton("Journal", true);
+        journal.Click += async (s,e) => await BrowseJournal();
+        main.Controls.Add(Flow(heading, count, reload, journal, resources, showHistory, repeatView), 0, 0);
         for (int i = 0; i < 2; i++) {
             health[Hosts[i]] = TextLabel(Hosts[i] + "    Loading...", 9.5f, Muted);
             main.Controls.Add(health[Hosts[i]], 0, i+1);
@@ -366,6 +383,133 @@ internal sealed class Review : Form
         FormClosing += (s,e) => { if (saving && !smoke) e.Cancel = true; };
         FormClosed += (s,e) => { debounce.Dispose(); selection.Dispose(); if (worker != null) worker.Dispose(); };
     }
+    async Task BrowseJournal()
+    {
+        if (saving || busy.Count != 0) { feedback.Text = "Wait for the current refresh to finish."; return; }
+        ClearDetail();
+        using (var dialog = new Form { Text = "Retained journal", StartPosition = FormStartPosition.CenterParent,
+            Font = Font, BackColor = Paper, ClientSize = new Size(1040, 640), MinimumSize = new Size(925, 480),
+            Padding = new Padding(14), AutoScaleMode = AutoScaleMode.Dpi }) {
+            var layout = Column(46, 36, 0, 42, 36);
+            dialog.Controls.Add(layout);
+            var source = new ComboBox { Width = 116, DropDownStyle = ComboBoxStyle.DropDownList };
+            source.Items.AddRange(Hosts);
+            source.SelectedIndex = machine.SelectedIndex == 2 ? 1 : 0;
+            var view = new ComboBox { Width = 142, DropDownStyle = ComboBoxStyle.DropDownList };
+            view.Items.AddRange(new object[] { "All highs", "All records" });
+            view.SelectedIndex = 0;
+            var term = new TextBox { Width = 236, MaxLength = 96, AccessibleName = "Search the retained journal" };
+            var together = new CheckBox { Text = "Group shells", Checked = true, AutoSize = true, Margin = new Padding(5,6,4,0) };
+            var find = MakeButton("Search", true);
+            var reset = MakeButton("Reset");
+            var prev = MakeButton("Newer");
+            var next = MakeButton("Older");
+            var choose = MakeButton("Review ID", true);
+            var back = MakeButton("All results");
+            var info = TextLabel("", 10, Ink);
+            var hint = TextLabel("Search by #ID, program, launcher, command, signal or review note. Times are UTC.", 9, Muted);
+            layout.Controls.Add(Flow(source, view, term, together, find, reset), 0, 0);
+            layout.Controls.Add(info, 0, 1);
+            var table = new ListView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true,
+                MultiSelect = false, HideSelection = false, AccessibleName = "Retained incidents" };
+            table.Columns.Add("ID", 85);
+            table.Columns.Add("Priority", 93);
+            table.Columns.Add("Launcher / program / command", 325);
+            table.Columns.Add("Signals", 210);
+            table.Columns.Add("IDs", 50);
+            table.Columns.Add("Review", 100);
+            table.Columns.Add("Last UTC", 126);
+            table.Resize += (s,e) => table.Columns[2].Width = Math.Max(170, table.ClientSize.Width - 690);
+            layout.Controls.Add(table, 0, 2);
+            layout.Controls.Add(Flow(prev, next, back, choose), 0, 3);
+            layout.Controls.Add(hint, 0, 4);
+            var cursors = new Stack<long>();
+            long cursor = 0, older = 0;
+            string scope = "", applied = "", chosenHost = "";
+            long chosen = 0;
+            bool loading = false;
+            Func<Task> read = async () => {
+                if (loading) return;
+                loading = true;
+                table.Items.Clear();
+                foreach (Control c in new Control[]{source,view,term,together,find,reset,prev,next,back,choose}) c.Enabled = false;
+                info.Text = "Reading " + source.Text + " journal...";
+                var query = new { view = view.SelectedIndex == 0 ? "highs" : "records", before = cursor,
+                    search = applied, group = together.Checked && view.SelectedIndex == 0 && scope == "", scope };
+                Reply reply = await worker.Call(source.Text, "archive", query: query);
+                if (dialog.IsDisposed) return;
+                older = 0;
+                if (reply.error != null || reply.page == null || reply.items == null || reply.items.Length > 120) {
+                    info.Text = "Journal unavailable. Check the host and refresh.";
+                } else {
+                    var p = reply.page;
+                    info.Text = String.Format("{0:N0} matching IDs  /  {1:N0} retained  /  {2:N0} high  /  {3:N0} removed at capacity ({4:N0} high since tracking)",
+                        p.matches, p.retained, p.highs, p.evicted, p.high_lost);
+                    older = p.older;
+                    table.BeginUpdate();
+                    foreach (var r in reply.items) {
+                        string chain = (String.IsNullOrEmpty(r.launcher) ? "" : r.launcher + " → ") + r.program +
+                            (String.IsNullOrEmpty(r.command) ? "" : " → " + r.command);
+                        var item = new ListViewItem(new[] { "#" + r.number, r.level, chain, r.signals,
+                            r.occurrences.ToString(), r.status, r.when.Substring(0,16) });
+                        item.Tag = r;
+                        item.ForeColor = r.Rank == 0 ? Color.Firebrick : Ink;
+                        table.Items.Add(item);
+                    }
+                    table.EndUpdate();
+                }
+                loading = false;
+                source.Enabled = view.Enabled = term.Enabled = find.Enabled = reset.Enabled = true;
+                together.Enabled = view.SelectedIndex == 0 && scope == "";
+                prev.Enabled = cursors.Count > 0;
+                next.Enabled = older > 0;
+                back.Enabled = scope != "";
+                hint.Text = scope != "" ? "One occurrence per row. Each decision covers only one ID." :
+                    "Enter #ID or search for a program, signal or review note. Open a group to see its individual IDs.";
+            };
+            Func<Task> first = async () => {
+                if (loading) return;
+                cursors.Clear(); cursor = 0; scope = ""; applied = term.Text.Trim();
+                await read();
+            };
+            source.SelectedIndexChanged += async (s,e) => await first();
+            view.SelectedIndexChanged += async (s,e) => await first();
+            together.CheckedChanged += async (s,e) => await first();
+            find.Click += async (s,e) => await first();
+            back.Click += async (s,e) => await first();
+            reset.Click += async (s,e) => { term.Clear(); await first(); };
+            next.Click += async (s,e) => { cursors.Push(cursor); cursor = older; await read(); };
+            prev.Click += async (s,e) => { cursor = cursors.Pop(); await read(); };
+            table.SelectedIndexChanged += (s,e) => {
+                choose.Enabled = !loading && table.SelectedItems.Count == 1;
+                if (choose.Enabled) choose.Text = ((Finding)table.SelectedItems[0].Tag).occurrences > 1 ? "Show IDs" : "Review ID";
+            };
+            choose.Click += async (s,e) => {
+                if (loading || table.SelectedItems.Count != 1) return;
+                var r = (Finding)table.SelectedItems[0].Tag;
+                if (r.occurrences > 1) {
+                    if (String.IsNullOrEmpty(r.cluster)) return;
+                    scope = r.cluster; cursor = 0; cursors.Clear(); await read();
+                } else {
+                    chosenHost = source.Text; chosen = r.number; dialog.Close();
+                }
+            };
+            table.DoubleClick += (s,e) => choose.PerformClick();
+            dialog.AcceptButton = find;
+            dialog.Shown += async (s,e) => await first();
+            dialog.ShowDialog(this);
+            if (chosen == 0 || IsDisposed) return;
+            search.Clear(); debounce.Stop(); family = null;
+            machine.SelectedIndex = chosenHost == "Windows" ? 1 : 2;
+            mode.SelectedIndex = 3;
+            await Reload(chosenHost, chosen);
+            if (!IsDisposed && rows.Count == 1 && rows[0].host == chosenHost && rows[0].number == chosen) {
+                list.SelectedIndices.Add(0);
+                feedback.Text = "Viewing one retained ID. Refresh returns to recent activity.";
+            }
+        }
+    }
+
     void ShowResources()
     {
         using (var dialog = new Form { Text = "Resource averages", StartPosition = FormStartPosition.CenterParent,
@@ -547,18 +691,22 @@ internal sealed class Review : Form
                 (pair.Key == "ai" ? pages[r.host].ai : r.actions.Contains(pair.Key));
     }
 
-    async Task Reload(string host)
+    async Task Reload(string host, long number = 0)
     {
         if (!busy.Add(host)) return;
         health[host].Text = host + "    Loading...";
         if (selected != null && selected.host == host) ClearDetail();
-        Reply result = await worker.Call(host, "refresh");
+        Reply result = await worker.Call(host, number == 0 ? "refresh" : "open_one", number: number);
         busy.Remove(host);
         if (IsDisposed) return;
         if (result.disabled || result.error != null || result.items == null || result.items.Length > 1160) {
             pages.Remove(host);
             health[host].Text = host + (result.disabled ? "    Not configured" : "    Unavailable. Refresh to retry.");
         } else {
+            if (number != 0 && pages.ContainsKey(host)) {
+                result.resources = pages[host].resources;
+                result.limited = pages[host].limited;
+            }
             pages[host] = result;
             foreach (var r in result.items) {
                 r.Search = String.Join(" ", r.host, "#" + r.number, r.program, r.parent, r.command, r.signals, r.level, r.status);
@@ -730,7 +878,17 @@ internal sealed class Review : Form
             if (rows.Count != pages.Values.Sum(p => p.items.Count(r => r.separate > 0)) ||
                 rows.Any(r => r.actions.Any(a => a != "expected" && a != "investigate" && a != "undo")))
                 throw new InvalidOperationException();
+            var query = new { view = "records", search = "#" + one.number, before = 0, group = false, scope = "" };
+            var archive = await worker.Call(one.host, "archive", query: query);
+            if (archive.page == null || archive.page.matches != 1 || archive.items.Length != 1 ||
+                archive.items[0].number != one.number || archive.items[0].actions.Length != 0)
+                throw new InvalidOperationException("journal lookup");
+            await Reload(one.host, one.number);
+            if (!pages.ContainsKey(one.host) || pages[one.host].items.Length != 1 ||
+                pages[one.host].items[0].number != one.number)
+                throw new InvalidOperationException("single record");
             using (var output = new StreamWriter(Console.OpenStandardOutput())) {
+                output.WriteLine("Journal lookup and individual selection passed");
                 output.WriteLine("Repeat groups {0}, ready for preview {1}", matched, ready != null);
                 output.WriteLine("Local ms {0}, remote ms {1}, search ms {2}, rows {3}, occurrences {4}",
                                  localMs, linuxMs, searchMs, groups, total);

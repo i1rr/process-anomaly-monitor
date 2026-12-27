@@ -1,6 +1,8 @@
 """Shared review presentation. External evidence only enters escaped text fields."""
 from contextlib import closing
 import json
+from ipaddress import ip_address
+import re
 import sqlite3
 import subprocess
 import sys
@@ -23,6 +25,30 @@ ORDER = ("high", "suspicious", "review", "info")
 
 def quoted(value):
     return json.dumps(value, ensure_ascii=True)
+
+
+def network_notes(event):
+    notes = []
+    for kind in ("listeners", "peers"):
+        record = event.get("evidence", {}).get(kind, {})
+        for i, address in enumerate(record.get("new", [])[:3]):
+            _, _, part = address.partition(":")
+            if kind == "listeners":
+                part = part.rpartition(":")[0]
+            try:
+                ip = ip_address(part.strip("[]"))
+            except ValueError:
+                continue
+            label = ("wildcard binding" if ip.is_unspecified else "loopback" if ip.is_loopback
+                     else "link-local" if ip.is_link_local else "multicast" if ip.is_multicast
+                     else "global address" if ip.is_global else "non-global address")
+            ports = record.get("sample_ports", [])
+            examples = "   Sample ports " + quoted(ports[i]) if i < len(ports) and ports[i] else ""
+            notes.append(("Local listener" if kind == "listeners" else "Peer") +
+                         "   " + quoted(address) + "   " + label + examples)
+    if notes:
+        notes.append("Check the workload, firewall and port mappings. Direction and reachability are unknown.")
+    return notes
 
 
 def guidance(row):
@@ -112,6 +138,7 @@ def presentation(host, row, writable, *, detail=False):
     if not detail:
         return dict(key=f"{host}/{number}", host=host, number=number, level=row["severity"], status=state,
                     command=quoted(observed)[1:-1][:160],
+                    launcher=quoted((event.get("parent") or "").replace(chr(92), "/").split("/")[-1][:96])[1:-1],
                     program=label, signals=quoted(", ".join(reasons).replace("_", " "))[1:-1][:160],
                     actions=actions, proposal=bool({"remember", "session"}.intersection(actions)), repeats=count,
                     score=score, separate=separate, when=stamp(row["last"]))
@@ -123,7 +150,7 @@ def presentation(host, row, writable, *, detail=False):
              "Parent   " + quoted(event.get("parent")),
              "Signals  " + quoted(reasons)]
     if row["event"] == "anomaly":
-        lines[2:2] = ["", *checks]
+        lines[2:2] = ["", *network_notes(event), *checks]
     if observed:
         launch = event.get("launch", {})
         chain = ["", "Shell launch at first observation",
@@ -131,9 +158,21 @@ def presentation(host, row, writable, *, detail=False):
                  "Shell   " + quoted(event.get("image")),
                  "Direct commands   " + quoted(observed)]
         checks = review.get("commands", [])
+        if review.get("job"):
+            chain.append("Local job record   " + quoted(review["job"]) + "   (context only)")
+        if launch.get("service"):
+            chain.append("System service at sampling   " + quoted(launch["service"]))
+        if launch.get("script_hint"):
+            chain.append("Process name hint, unverified   " + quoted(launch["script_hint"]))
+        if launch.get("unresolved") or not launch.get("commands"):
+            chain.append("Incomplete command evidence. Verify this launch against a separate job or service log.")
+        elif not review.get("job"):
+            chain.append("File checks cannot establish which job requested this command.")
         for pos, child in enumerate(launch.get("commands", [])):
             status = checks[pos]["status"] if pos < len(checks) else "No package check"
             chain.append(f'PID {int(child["pid"])}   {quoted(child["image"])}   {quoted(status)}')
+            chain.append("    Privilege " + quoted(child.get("privilege")) + "   Socket activity "
+                         + quoted(child.get("sockets", "unknown")))
         chain.append("Only visible child programs are shown. Builtins and brief commands can be missed.")
         chain.append("Arguments are not collected. This decision covers only this incident.")
         lines[2:2] = chain
@@ -172,6 +211,103 @@ def presentation(host, row, writable, *, detail=False):
     return "\r\n".join(lines)
 
 
+def journal(root, query):
+    """Search every retained record, keeping the response and decision surface bounded."""
+    from attribution import display_group
+    from ledger import get
+    if (not isinstance(query, dict) or set(query) != {"view", "before", "search", "group", "scope"}
+            or query["view"] not in ("highs", "records")
+            or type(query["before"]) is not int or not 0 <= query["before"] < 2**63
+            or type(query["group"]) is not bool or not isinstance(query["scope"], str)
+            or not re.fullmatch("(?:[0-9a-f]{64})?", query["scope"])
+            or not isinstance(query["search"], str) or len(query["search"]) > 96
+            or any(not c.isprintable() for c in query["search"])):
+        raise ValueError("invalid journal search")
+    search = query["search"].strip().casefold()
+    before = query["before"] or 2**63
+    high = query["view"] == "highs"
+    sql = "SELECT id,body,severity,kind FROM incident"
+    where, params = [], []
+    if high:
+        where.append("severity='high'")
+    number = re.fullmatch("#?([0-9]{1,19})", search)
+    if number:
+        where.append("id=?")
+        params.append(min(int(number[1]), 2**63 - 1))
+    if where:
+        sql += " WHERE " + " AND ".join(where)
+    sql += " ORDER BY id DESC"
+    with closing(connect(root, readonly=True)) as db:
+        db.execute("BEGIN")
+        health = inspect(db)
+        now = health["report_time"]
+        # An earlier decision always separates that ID, including undo and investigation.
+        reviewed = {r[0] for r in db.execute("SELECT DISTINCT incident FROM decision")}
+        retained = db.execute("SELECT count(*) FROM incident").fetchone()[0]
+        highs = db.execute("SELECT count(*) FROM incident WHERE severity='high'").fetchone()[0]
+        notes = set()
+        if search and not number:
+            notes = {k for k, action, reason in db.execute("SELECT incident,action,reason FROM decision")
+                     if search in action.casefold() or search in reason.casefold()}
+        selected, grouped = [], {}
+        matches = 0
+        more = False
+        skip = set()
+        for row in db.execute(sql, params):
+            i = row["id"]
+            if (not high or not query["group"]) and not query["scope"] and not search:
+                if i >= before:
+                    continue
+                if len(selected) == 120:
+                    more = True
+                    break
+                selected.append(i)
+                continue
+            event = decode(row["body"])
+            if not number and search and i not in notes:
+                fields = [event.get("image"), event.get("parent"), command_label(event),
+                          event.get("launch", {}).get("service"), row["kind"], row["severity"],
+                          *event.get("reasons", [])]
+                if not any(search in str(x).casefold() or search in str(x).casefold().replace("_", " ")
+                           for x in fields if x):
+                    continue
+            scope = display_group(event, "open") if high and row["severity"] == "high" else None
+            if query["scope"] and (scope != query["scope"] or i in reviewed):
+                continue
+            matches += 1
+            if not query["group"] or query["scope"] or i in reviewed or number:
+                scope = None
+            if scope:
+                if scope in skip:
+                    continue
+                if scope in grouped:
+                    grouped[scope][1] += 1
+                    continue
+                if i >= before:
+                    skip.add(scope)
+            if i >= before:
+                continue
+            if len(selected) >= 120:
+                more = True
+                if scope:
+                    skip.add(scope)
+                continue
+            selected.append(i)
+            if scope:
+                grouped[scope] = [i, 1]
+        if not search and not query["scope"]:
+            matches = highs if high else retained
+        counts = {i: n for i, n in grouped.values() if n > 1}
+        rows = []
+        for i in selected:
+            r = db.execute("SELECT * FROM incident WHERE id=?", (i,)).fetchone()
+            rows.append(dict(id=i, event=r["kind"], severity=r["severity"], first=r["first"], last=r["last"],
+                             hits=r["hits"], evidence=decode(r["body"]), occurrences=counts.get(i, 1)))
+        page = dict(retained=retained, highs=highs, matches=matches, older=selected[-1] if more else 0,
+                    evicted=health["expired_by_size"], high_lost=get(db, "high_evicted_since_tracking", 0))
+        return dict(health=health, incidents=annotate(db, rows, now), history=history(db), page=page)
+
+
 def list_local(root, limit=1000, number=None, *, include_repeats=False, include_resources=False):
     with closing(connect(root, readonly=True)) as db:
         db.execute("BEGIN")
@@ -194,15 +330,17 @@ class Inbox:
         self.items = {}
         self.confirm = None
 
-    def refresh(self):
+    def refresh(self, query=None):
         self.items.clear()
         self.confirm = None
         self.batch = None
         messages, items, log = [], [], []
+        window = None
         resources, limited = [], False
         for host, (fetch, submit) in self.sources.items():
             try:
-                report = fetch()
+                report = fetch() if query is None else fetch(query)
+                window = report.get('page')
                 health = report["health"]
                 rows = list(report["incidents"])
                 extras = report.get("repeats", []) if submit else []
@@ -210,6 +348,12 @@ class Inbox:
                 if len(rows) > 1000 or max(len(extras), len(separate)) > BATCH_GROUPS:
                     raise ValueError("page too large")
                 page = [presentation(host, row, bool(submit)) for row in rows]
+                for item, row in zip(page, rows):
+                    count = row.get("occurrences", 1)
+                    if type(count) is not int or not 1 <= count <= 32768:
+                        raise ValueError("invalid occurrence count")
+                    item["occurrences"] = count
+                    item["cluster"] = row["evidence"].get("scope", "") if count > 1 else ""
                 for extra in extras:
                     entry = presentation(host, extra, True)
                     if entry["repeats"] < 2 or entry["level"] != "review":
@@ -250,7 +394,7 @@ class Inbox:
                 messages.append(host + "  Unavailable. Refresh and check the connection.")
         items.sort(key=lambda x: (-self.items[x["key"]][2]["last"], -x["number"]))
         items.sort(key=lambda x: (x["status"] not in (*OPEN, "monitor"), ORDER.index(x["level"])))
-        return dict(items=items, messages=messages, history="\r\n".join(sorted(log, reverse=True)),
+        return dict(items=items, messages=messages, page=window, history="\r\n".join(sorted(log, reverse=True)),
                     resources=resources, limited=limited, ai=self.path.is_file())
 
     def handle(self, req, peers=()):

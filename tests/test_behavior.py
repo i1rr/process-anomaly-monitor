@@ -154,6 +154,13 @@ class BehaviorTests(unittest.TestCase):
         event, = detector.process(sample(0, worker(peers=[peer], listeners=["tcp:127.0.0.1:123"])))
         self.assertEqual(set(event["reasons"]), {"new_listener", "new_peer", "first_network"})
         self.assertEqual(event["evidence"]["peers"]["new"], ["tcp:[2001:db8::1]"])
+        self.assertEqual(event["evidence"]["peers"]["sample_ports"], [[123]])
+        from inbox import network_notes
+        notes = " ".join(network_notes(event))
+        self.assertIn("loopback", notes)
+        self.assertIn("Sample ports [123]", notes)
+        self.assertIn("wildcard binding", " ".join(network_notes({"evidence": {
+            "listeners": {"new": ["udp:[::]:5353"]}}})))
         event, = detector.process(sample(1, worker(), net_limited=True))
         self.assertEqual(event["reasons"], ["network_incomplete"])
 

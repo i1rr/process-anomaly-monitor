@@ -47,6 +47,7 @@ class UserInstall(unittest.TestCase):
                 result = subprocess.run([runtime / "packaging/windows/ProcessReview.exe", "--self-test"],
                                         capture_output=True, check=True, timeout=35)
                 self.assertIn(b"Repeat groups 1, ready for preview True", result.stdout)
+                self.assertIn(b"Journal lookup and individual selection passed", result.stdout)
                 self.assertIn(b"Resource ranks 2, hourly leaders 2", result.stdout)
                 self.assertEqual(len(history(log.db)), 1)
 

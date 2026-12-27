@@ -303,6 +303,7 @@ class Ledger:
         self.db.execute("CREATE INDEX IF NOT EXISTS by_time ON incident(last,id,severity)")
         self.db.execute("DROP INDEX IF EXISTS expiry")
         self.db.execute("CREATE INDEX IF NOT EXISTS retention ON incident(severity='high',last)")
+        self.db.execute("CREATE INDEX IF NOT EXISTS high_id ON incident(id) WHERE severity='high'")
         if not get(self.db, "reviews_enabled"):
             with self.db:
                 put(self.db, "reviews_enabled", True)

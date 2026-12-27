@@ -24,7 +24,7 @@ from runtime import run
 from reviews import annotate, decide, history, repeat_rows
 from usage import rankings
 
-VERSION = "1.0.0-rc.12"
+VERSION = "1.0.0-rc.13"
 PLATFORM = "windows" if os.name == "nt" else "linux"
 SOURCE = "local:" + socket.gethostname()
 
@@ -155,6 +155,7 @@ def parser():
             ("export", "Emit a redacted journal page for an independent observer."),
             ("status", "Check the last durable checkpoint."),
             ("trends", "Read seven daily counts without process names, addresses, IDs or notes."),
+            ("journal", "Search retained records using a bounded JSON query on standard input."),
             ("decision", "Apply one explicit, revision-checked review from standard input."),
             ("inbox", "Review incidents interactively and confirm individual decisions."),
             ("report", "Read recent incidents from local storage.")]:
@@ -217,6 +218,13 @@ def main():
             db.execute("BEGIN")
             result = trends(db)
         print(encode(result))
+        return 0
+    if args.action == "journal":
+        from inbox import journal
+        raw = sys.stdin.buffer.read(4097)
+        if len(raw) > 4096:
+            raise ValueError("journal query too large")
+        print(encode(journal(args.state, decode(raw.decode("utf-8")))))
         return 0
     if args.action == "decision":
         raw = sys.stdin.buffer.read(4097)
