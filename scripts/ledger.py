@@ -355,7 +355,10 @@ class Ledger:
                             last = prior
                             rekey = True
                 data = details(event)
-                transition = event["event"].endswith(("_offline", "_restored", "_started"))
+                # Every unclean restart is a separate interruption, even if
+                # the agent never advanced past the previous checkpoint.
+                transition = (event["event"] == "restart_gap" or
+                              event["event"].endswith(("_offline", "_restored", "_started")))
                 if last and not transition and 0 <= seen - last["last"] < COOLDOWN:
                     # Collapse identical repeats across the minute boundary
                     # only for a still-present incident. Keep both updates

@@ -78,6 +78,10 @@ On a paired Windows installation, run the private runtime's `python.exe -I -B re
 - SMTP over TLS, HTTPS and SSH are tested on loopback. These checks cannot establish external mailbox or Telegram delivery. No third-party account is required for local operation.
 - Actual power loss, a reboot during upgrade, sleep and resume, physical disk exhaustion, a compromised administrator and prolonged independent-host failure were not exercised on operational machines. No destructive test is part of normal installation.
 
+## RC14 restart coverage
+
+The journal regression test reopens a temporary database across three unclean starts within ten minutes. Two starts share the same last progress time. The test checks independent incident times, checkpoints, high counts and queued notices, including attribution across a daily reporting boundary. No notification leaves the fixture.
+
 ## RC13 review coverage
 
 The journal regression suite keeps over 1,000 matching launches, a separate network signal and a health event. It traverses the group using exclusive ID pages, checks exact lookup, changed job evidence, rejection of malformed requests and manual-only decisions. The Windows package smoke test opens an individual result through the read-only client. Test shell evidence transitions separately from the number of rows displayed. A grouped high must still count once per underlying incident during field qualification.

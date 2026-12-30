@@ -35,6 +35,30 @@ class JournalTests(unittest.TestCase):
         self.log.delivered("webhook", m, True, 32)
         self.assertFalse(self.log.next_delivery("webhook", 45))
 
+    def test_restart_gaps_keep_independent_checkpoints_and_notifications(self):
+        from reports import trends
+
+        # A second restart can happen before any new progress was saved.
+        boundary = 10 * l.DAY
+        attempts = [(-30, -50), (15, -50), (75, 40)]
+        for start, checkpoint in attempts:
+            self.log.close()
+            self.log = l.Ledger(self.root, ["webhook"])
+            self.log.record([dict(event="monitor_started", severity="info"),
+                             dict(event="restart_gap", severity="high",
+                                  last_progress=boundary + checkpoint)], now=boundary + start)
+            self.assertTrue(self.log.urgent_opened)
+
+        rows = [r for r in l.entries(self.log.db, after=0) if r["event"] == "restart_gap"]
+        self.assertEqual([(r["first"] - boundary, r["last"] - boundary, r["hits"],
+                           r["evidence"]["last_progress"] - boundary) for r in rows],
+                         [(start, start, 1, checkpoint) for start, checkpoint in attempts])
+        self.assertEqual(l.get(self.log.db, "high_opened"), len(attempts))
+        messages = self.log.next_delivery("webhook", boundary + 90)
+        self.assertEqual([m["counts"] for m in messages], [{"restart_gap": 1}] * len(attempts))
+        days = trends(self.log.db, boundary + l.DAY)["days"][-2:]
+        self.assertEqual([(d["high"], d["interruptions"]) for d in days], [(1, 1), (2, 2)])
+
     def test_minute_boundary_one_commit_one_update_no_evidence_rewrite(self):
         item = dict(HIGH, scope="scope", run="fixed")
         self.log.record([item], now=10)

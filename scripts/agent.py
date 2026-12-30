@@ -24,7 +24,7 @@ from runtime import run
 from reviews import annotate, decide, history, repeat_rows
 from usage import rankings
 
-VERSION = "1.0.0-rc.13"
+VERSION = "1.0.0-rc.14"
 PLATFORM = "windows" if os.name == "nt" else "linux"
 SOURCE = "local:" + socket.gethostname()
 

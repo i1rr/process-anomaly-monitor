@@ -1,7 +1,7 @@
 # Process Anomaly Monitor
 
 [![Tests on main](https://github.com/i1rr/process-anomaly-monitor/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/i1rr/process-anomaly-monitor/actions/workflows/test.yml)
-[Release candidate 1.0.0-rc.13](CHANGELOG.md) · [Test results](docs/testing.md) · [MIT license](LICENSE)
+[Release candidate 1.0.0-rc.14](CHANGELOG.md) · [Test results](docs/testing.md) · [MIT license](LICENSE)
 
 A read-only process monitor for **Linux and Windows**. It compares running programs with a baseline you approve and records changes in a local HTML report. It never stops programs or opens a listening port.
 

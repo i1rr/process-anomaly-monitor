@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.0-rc.14 · December 2026
+
+- Record each unclean restart separately. Rapid restarts now retain their own checkpoint, count toward the correct day and queue individual urgent notices when delivery is enabled.
+- Earlier versions could combine several restart gaps within ten minutes. Historical entries remain unchanged. A combined entry retains only the most recent checkpoint.
+
 ## 1.0.0-rc.13 · December 2026
 
 - Ship Windows Resources with hourly histories and the private review client.
